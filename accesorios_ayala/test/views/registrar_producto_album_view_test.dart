@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:accesorios_ayala/models/categoria.dart';
 import 'package:accesorios_ayala/models/producto.dart';
 import 'package:accesorios_ayala/views/registrar_producto_view.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
@@ -91,6 +92,14 @@ Future<({_ArnesAlbum arnes, RegistrarProductoViewState state})> _montarFormulari
   VoidCallback? onCancelar,
   Future<XFile?> Function()? onPickSingle,
   Future<List<XFile>> Function()? onPickMulti,
+  Future<void> Function({
+    required String ruta,
+    required Uint8List bytes,
+    required String contentType,
+  })?
+  onSubirBytesStorageConRuta,
+  Future<String> Function(String ruta)? onObtenerUrlStoragePorRuta,
+  Future<void> Function(String ruta)? onEliminarRutaStorage,
 }) async {
   tester.view.physicalSize = tamanoPantalla;
   tester.view.devicePixelRatio = 1.0;
@@ -144,6 +153,9 @@ Future<({_ArnesAlbum arnes, RegistrarProductoViewState state})> _montarFormulari
                   ));
                   return 'https://ejemplo.com/nueva-principal.$extension';
                 },
+            subirBytesStorageConRuta: onSubirBytesStorageConRuta,
+            obtenerUrlStoragePorRuta: onObtenerUrlStoragePorRuta,
+            eliminarRutaStorage: onEliminarRutaStorage,
           ),
         ),
       ),
@@ -1057,4 +1069,769 @@ void main() {
       },
     );
   });
+
+  group(
+    'RegistrarProductoView - Etapa 2D.2 infraestructura de subida segura',
+    () {
+      testWidgets(
+        'identificador estable: conserva ID existente, genera único en nuevos y lo reutiliza en reintentos',
+        (tester) async {
+          final ctxExistente = await _montarFormulario(
+            tester,
+            producto: _productoBase(),
+          );
+          expect(ctxExistente.state.idProductoOperacion, 'prod-album-1');
+          expect(ctxExistente.state.idProductoOperacionEsSeguroParaStorage, isTrue);
+
+          final ctxNuevo1 = await _montarFormulario(tester);
+          final idNuevo1 = ctxNuevo1.state.idProductoOperacion;
+          expect(idNuevo1, isNotEmpty);
+          expect(
+            RegistrarProductoViewState.esSegmentoRutaStorageSeguro(idNuevo1),
+            isTrue,
+          );
+
+          // Dos intentos del mismo formulario reutilizan el mismo ID de producto.
+          final intento1 = ctxNuevo1.state.crearRegistroIntentoSubida();
+          final intento2 = ctxNuevo1.state.crearRegistroIntentoSubida();
+          expect(intento1.productoId, idNuevo1);
+          expect(intento2.productoId, idNuevo1);
+          expect(intento1.intentoId, isNot(intento2.intentoId));
+
+          // Un segundo formulario nuevo genera un identificador distinto.
+          final ctxNuevo2 = await _montarFormulario(tester);
+          expect(ctxNuevo2.state.idProductoOperacion, isNot(idNuevo1));
+        },
+      );
+
+      testWidgets(
+        'identificadores inválidos son detectados y no generan rutas peligrosas',
+        (tester) async {
+          final productoInvalido = Producto(
+            id: '../malicioso/id',
+            nombre: 'Test',
+            descripcion: 'Test',
+            precio: 10,
+            imageUrl: 'https://ejemplo.com/p.jpg',
+          );
+          final ctx = await _montarFormulario(
+            tester,
+            producto: productoInvalido,
+          );
+
+          // Conserva exactamente el ID original sin modificarlo silenciosamente.
+          expect(ctx.state.idProductoOperacion, '../malicioso/id');
+          expect(ctx.state.idProductoOperacionEsSeguroParaStorage, isFalse);
+
+          for (final idPeligroso in [
+            '',
+            '.',
+            '..',
+            '../otro',
+            'a/b',
+            r'a\b',
+            'prod?x=1',
+            'prod con espacio',
+          ]) {
+            expect(
+              () => RegistrarProductoViewState.generarRutaUnicaStorage(
+                idPeligroso,
+                'jpg',
+              ),
+              throwsArgumentError,
+              reason: 'Debe rechazar id peligroso: "$idPeligroso"',
+            );
+          }
+        },
+      );
+
+      test('rutas de Storage: estructura, unicidad y validación de extensiones', () {
+        final rutaJpg = RegistrarProductoViewState.generarRutaUnicaStorage(
+          'prod-001',
+          'jpg',
+        );
+        final rutaPng = RegistrarProductoViewState.generarRutaUnicaStorage(
+          'prod-001',
+          'png',
+        );
+        final rutaWebp = RegistrarProductoViewState.generarRutaUnicaStorage(
+          'prod-001',
+          'webp',
+        );
+
+        final patron = RegExp(
+          r'^productos/prod-001/\d+_\d+_[0-9a-f]{32}\.(jpg|png|webp)$',
+        );
+        expect(patron.hasMatch(rutaJpg), isTrue);
+        expect(patron.hasMatch(rutaPng), isTrue);
+        expect(patron.hasMatch(rutaWebp), isTrue);
+        expect(rutaJpg.endsWith('.jpg'), isTrue);
+        expect(rutaPng.endsWith('.png'), isTrue);
+        expect(rutaWebp.endsWith('.webp'), isTrue);
+        expect(<String>{rutaJpg, rutaPng, rutaWebp}, hasLength(3));
+
+        for (final extInvalida in ['', 'gif', 'svg', 'jpeg', '../jpg', 'exe']) {
+          expect(
+            () => RegistrarProductoViewState.generarRutaUnicaStorage(
+              'prod-001',
+              extInvalida,
+            ),
+            throwsArgumentError,
+            reason: 'Debe rechazar extensión: "$extInvalida"',
+          );
+        }
+      });
+
+      testWidgets(
+        'subida segura registra ruta antes de putData, envía bytes/MIME exactos y rechaza inconsistencias',
+        (tester) async {
+          late RegistroSubidasIntento intento;
+          var rutaYaRegistradaAntesDePutData = false;
+          Uint8List? bytesRecibidos;
+          String? mimeRecibido;
+
+          final ctx = await _montarFormulario(
+            tester,
+            producto: _productoBase(),
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {
+              rutaYaRegistradaAntesDePutData =
+                  intento.rutasRegistradas.contains(ruta);
+              bytesRecibidos = bytes;
+              mimeRecibido = contentType;
+            },
+            onObtenerUrlStoragePorRuta: (ruta) async =>
+                'https://storage.test/$ruta',
+          );
+
+          intento = ctx.state.crearRegistroIntentoSubida();
+          final resultado = (await tester.runAsync(
+            () => ctx.state.subirArchivoStorageConRuta(
+              productoId: ctx.state.idProductoOperacion,
+              bytes: _pngValido,
+              extension: 'png',
+              mimeType: 'image/png',
+              registroIntento: intento,
+            ),
+          ))!;
+
+          expect(rutaYaRegistradaAntesDePutData, isTrue);
+          expect(bytesRecibidos, equals(_pngValido));
+          expect(mimeRecibido, 'image/png');
+          expect(resultado.ruta, startsWith('productos/prod-album-1/'));
+          expect(resultado.ruta, endsWith('.png'));
+          expect(resultado.url, 'https://storage.test/${resultado.ruta}');
+          expect(intento.rutasRegistradas, contains(resultado.ruta));
+          expect(intento.urlsPorRuta[resultado.ruta], resultado.url);
+          expect(
+            () => intento.rutasRegistradas.add('productos/otro/x.jpg'),
+            throwsUnsupportedError,
+          );
+
+          // Rechaza correspondencia inválida extensión/MIME (ej. PNG como JPEG).
+          await expectLater(
+            ctx.state.subirArchivoStorageConRuta(
+              productoId: ctx.state.idProductoOperacion,
+              bytes: _pngValido,
+              extension: 'png',
+              mimeType: 'image/jpeg',
+              registroIntento: intento,
+            ),
+            throwsArgumentError,
+          );
+        },
+      );
+
+      testWidgets(
+        'errores en putData y getDownloadURL propagan la excepción pero conservan la ruta registrada',
+        (tester) async {
+          var fallarEnPutData = true;
+          final ctx = await _montarFormulario(
+            tester,
+            producto: _productoBase(),
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {
+              if (fallarEnPutData) {
+                throw Exception('fallo putData');
+              }
+            },
+            onObtenerUrlStoragePorRuta: (ruta) async {
+              throw Exception('fallo getDownloadURL');
+            },
+          );
+
+          final intentoPut = ctx.state.crearRegistroIntentoSubida();
+          await tester.runAsync(() async {
+            await expectLater(
+              ctx.state.subirArchivoStorageConRuta(
+                productoId: ctx.state.idProductoOperacion,
+                bytes: _jpegValido,
+                extension: 'jpg',
+                mimeType: 'image/jpeg',
+                registroIntento: intentoPut,
+              ),
+              throwsException,
+            );
+          });
+          expect(intentoPut.rutasRegistradas, hasLength(1));
+          expect(intentoPut.urlsPorRuta, isEmpty);
+
+          fallarEnPutData = false;
+          final intentoUrl = ctx.state.crearRegistroIntentoSubida();
+          await tester.runAsync(() async {
+            await expectLater(
+              ctx.state.subirArchivoStorageConRuta(
+                productoId: ctx.state.idProductoOperacion,
+                bytes: _webpValido,
+                extension: 'webp',
+                mimeType: 'image/webp',
+                registroIntento: intentoUrl,
+              ),
+              throwsException,
+            );
+          });
+          expect(intentoUrl.rutasRegistradas, hasLength(1));
+          expect(intentoUrl.urlsPorRuta, isEmpty);
+          expect(
+            intentoUrl.rutasRegistradas.single,
+            isNot(intentoPut.rutasRegistradas.single),
+          );
+        },
+      );
+
+      testWidgets(
+        'limpieza compensatoria solo elimina rutas del intento actual, tolera object-not-found y reporta fallos individuales',
+        (tester) async {
+          final rutasEliminadasLlamadas = <String>[];
+          String? rutaQueFalla;
+          String? rutaNoEncontrada;
+
+          final ctx = await _montarFormulario(
+            tester,
+            producto: _productoBase(
+              imagenesAdicionales: const ['https://ejemplo.com/existente.jpg'],
+            ),
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {},
+            onObtenerUrlStoragePorRuta: (ruta) async =>
+                'https://storage.test/$ruta',
+            onEliminarRutaStorage: (ruta) async {
+              rutasEliminadasLlamadas.add(ruta);
+              if (ruta == rutaQueFalla) {
+                throw Exception('permiso temporal');
+              }
+              if (ruta == rutaNoEncontrada) {
+                throw FirebaseException(
+                  plugin: 'firebase_storage',
+                  code: 'object-not-found',
+                );
+              }
+            },
+          );
+
+          // Registro vacío no ejecuta operaciones.
+          final intentoVacio = ctx.state.crearRegistroIntentoSubida();
+          final resVacio = await ctx.state.limpiarRutasCompensatorias(
+            intentoVacio,
+          );
+          expect(resVacio.rutasEliminadas, isEmpty);
+          expect(resVacio.tuvoErrores, isFalse);
+          expect(rutasEliminadasLlamadas, isEmpty);
+
+          // Intento 1 (no debe tocarse al limpiar intento 2).
+          final intento1 = ctx.state.crearRegistroIntentoSubida();
+          final subida1 = (await tester.runAsync(
+            () => ctx.state.subirArchivoStorageConRuta(
+              productoId: ctx.state.idProductoOperacion,
+              bytes: _pngValido,
+              extension: 'png',
+              mimeType: 'image/png',
+              registroIntento: intento1,
+            ),
+          ))!;
+
+          // Intento 2 con 3 archivos: 1 ok, 1 falla, 1 object-not-found.
+          final intento2 = ctx.state.crearRegistroIntentoSubida();
+          final s2a = (await tester.runAsync(
+            () => ctx.state.subirArchivoStorageConRuta(
+              productoId: ctx.state.idProductoOperacion,
+              bytes: _pngValido,
+              extension: 'png',
+              mimeType: 'image/png',
+              registroIntento: intento2,
+            ),
+          ))!;
+          final s2b = (await tester.runAsync(
+            () => ctx.state.subirArchivoStorageConRuta(
+              productoId: ctx.state.idProductoOperacion,
+              bytes: _jpegValido,
+              extension: 'jpg',
+              mimeType: 'image/jpeg',
+              registroIntento: intento2,
+            ),
+          ))!;
+          final s2c = (await tester.runAsync(
+            () => ctx.state.subirArchivoStorageConRuta(
+              productoId: ctx.state.idProductoOperacion,
+              bytes: _webpValido,
+              extension: 'webp',
+              mimeType: 'image/webp',
+              registroIntento: intento2,
+            ),
+          ))!;
+
+          rutaQueFalla = s2b.ruta;
+          rutaNoEncontrada = s2c.ruta;
+
+          final resLimpieza = await ctx.state.limpiarRutasCompensatorias(
+            intento2,
+          );
+
+          expect(rutasEliminadasLlamadas, [s2a.ruta, s2b.ruta, s2c.ruta]);
+          expect(rutasEliminadasLlamadas, isNot(contains(subida1.ruta)));
+          expect(resLimpieza.rutasEliminadas, [s2a.ruta, s2c.ruta]);
+          expect(resLimpieza.tuvoErrores, isTrue);
+          expect(resLimpieza.erroresPorRuta.keys, [s2b.ruta]);
+          expect(resLimpieza.rutasOmitidasPorSeguridad, isEmpty);
+
+          // Si el intento está marcado como incierto o confirmado, NO elimina nada.
+          rutasEliminadasLlamadas.clear();
+          intento1.marcarEscrituraIncierta();
+          final resIncierto = await ctx.state.limpiarRutasCompensatorias(
+            intento1,
+          );
+          expect(rutasEliminadasLlamadas, isEmpty);
+          expect(resIncierto.rutasEliminadas, isEmpty);
+          expect(resIncierto.rutasOmitidasPorSeguridad, [subida1.ruta]);
+        },
+      );
+    },
+  );
+
+  group(
+    'RegistrarProductoView - Etapa 2D.2.1 refuerzo preventivo de seguridad',
+    () {
+      testWidgets(
+        'valida contenido real antes de registrar ruta o llamar a Storage (JPG, PNG, WebP vs inválidos)',
+        (tester) async {
+          var llamadasPutData = 0;
+          var llamadasGetUrl = 0;
+
+          final ctx = await _montarFormulario(
+            tester,
+            producto: _productoBase(),
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {
+              llamadasPutData++;
+            },
+            onObtenerUrlStoragePorRuta: (ruta) async {
+              llamadasGetUrl++;
+              return 'https://storage.test/$ruta';
+            },
+          );
+
+          final intento = ctx.state.crearRegistroIntentoSubida();
+
+          final archivoGrande = Uint8List(
+            RegistrarProductoView.maxPesoImagenBytes + 1,
+          );
+          archivoGrande[0] = 0xFF;
+          archivoGrande[1] = 0xD8;
+          archivoGrande[2] = 0xFF;
+
+          final casosInvalidos =
+              <({String nombre, Uint8List bytes, String ext, String mime})>[
+                (
+                  nombre: 'PNG declarado como JPEG',
+                  bytes: _pngValido,
+                  ext: 'jpg',
+                  mime: 'image/jpeg',
+                ),
+                (
+                  nombre: 'JPEG declarado como PNG',
+                  bytes: _jpegValido,
+                  ext: 'png',
+                  mime: 'image/png',
+                ),
+                (
+                  nombre: 'Bytes vacíos',
+                  bytes: Uint8List(0),
+                  ext: 'jpg',
+                  mime: 'image/jpeg',
+                ),
+                (
+                  nombre: 'PNG corrupto',
+                  bytes: _pngCorrupto,
+                  ext: 'png',
+                  mime: 'image/png',
+                ),
+                (
+                  nombre: 'JPEG corrupto',
+                  bytes: _jpegCorrupto,
+                  ext: 'jpg',
+                  mime: 'image/jpeg',
+                ),
+                (
+                  nombre: 'Archivo mayor a 5 MiB',
+                  bytes: archivoGrande,
+                  ext: 'jpg',
+                  mime: 'image/jpeg',
+                ),
+              ];
+
+          for (final caso in casosInvalidos) {
+            await tester.runAsync(() async {
+              await expectLater(
+                ctx.state.subirArchivoStorageConRuta(
+                  productoId: ctx.state.idProductoOperacion,
+                  bytes: caso.bytes,
+                  extension: caso.ext,
+                  mimeType: caso.mime,
+                  registroIntento: intento,
+                ),
+                throwsArgumentError,
+                reason: 'Debe rechazar: ${caso.nombre}',
+              );
+            });
+            expect(
+              intento.estaAbierto,
+              isTrue,
+              reason: 'No debe quedar bloqueado tras rechazar ${caso.nombre}',
+            );
+          }
+
+          expect(llamadasPutData, 0);
+          expect(llamadasGetUrl, 0);
+          expect(intento.rutasRegistradas, isEmpty);
+
+          // Ahora JPG, PNG y WebP válidos se aceptan correctamente.
+          final resJpg = (await tester.runAsync(
+            () => ctx.state.subirArchivoStorageConRuta(
+              productoId: ctx.state.idProductoOperacion,
+              bytes: _jpegValido,
+              extension: 'jpg',
+              mimeType: 'image/jpeg',
+              registroIntento: intento,
+            ),
+          ))!;
+          final resPng = (await tester.runAsync(
+            () => ctx.state.subirArchivoStorageConRuta(
+              productoId: ctx.state.idProductoOperacion,
+              bytes: _pngValido,
+              extension: 'png',
+              mimeType: 'image/png',
+              registroIntento: intento,
+            ),
+          ))!;
+          final resWebp = (await tester.runAsync(
+            () => ctx.state.subirArchivoStorageConRuta(
+              productoId: ctx.state.idProductoOperacion,
+              bytes: _webpValido,
+              extension: 'webp',
+              mimeType: 'image/webp',
+              registroIntento: intento,
+            ),
+          ))!;
+
+          expect(llamadasPutData, 3);
+          expect(llamadasGetUrl, 3);
+          expect(intento.rutasRegistradas, [
+            resJpg.ruta,
+            resPng.ruta,
+            resWebp.ruta,
+          ]);
+        },
+      );
+
+      testWidgets(
+        'aislamiento entre formularios: impide uso cruzado incluso editando el mismo producto',
+        (tester) async {
+          final keyA = GlobalKey<RegistrarProductoViewState>();
+          final keyB = GlobalKey<RegistrarProductoViewState>();
+          var llamadasStorage = 0;
+
+          tester.view.physicalSize = const Size(1200, 2400);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+
+          final mismoProducto = _productoBase();
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      RegistrarProductoView(
+                        key: keyA,
+                        producto: mismoProducto,
+                        integrado: true,
+                        cargarCategorias: () async => const <Categoria>[],
+                        subirBytesStorageConRuta: ({
+                          required ruta,
+                          required bytes,
+                          required contentType,
+                        }) async {
+                          llamadasStorage++;
+                        },
+                        obtenerUrlStoragePorRuta: (ruta) async =>
+                            'https://storage.test/$ruta',
+                        eliminarRutaStorage: (ruta) async {
+                          llamadasStorage++;
+                        },
+                      ),
+                      RegistrarProductoView(
+                        key: keyB,
+                        producto: mismoProducto,
+                        integrado: true,
+                        cargarCategorias: () async => const <Categoria>[],
+                        subirBytesStorageConRuta: ({
+                          required ruta,
+                          required bytes,
+                          required contentType,
+                        }) async {
+                          llamadasStorage++;
+                        },
+                        obtenerUrlStoragePorRuta: (ruta) async =>
+                            'https://storage.test/$ruta',
+                        eliminarRutaStorage: (ruta) async {
+                          llamadasStorage++;
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final stateA = keyA.currentState!;
+          final stateB = keyB.currentState!;
+          expect(stateA.idProductoOperacion, stateB.idProductoOperacion);
+
+          final registroA = stateA.crearRegistroIntentoSubida();
+          final registroB = stateB.crearRegistroIntentoSubida();
+          expect(registroA.intentoId, isNot(registroB.intentoId));
+
+          // Formulario B no puede subir usando el registro de Formulario A.
+          await tester.runAsync(() async {
+            await expectLater(
+              stateB.subirArchivoStorageConRuta(
+                productoId: stateB.idProductoOperacion,
+                bytes: _pngValido,
+                extension: 'png',
+                mimeType: 'image/png',
+                registroIntento: registroA,
+              ),
+              throwsStateError,
+            );
+          });
+
+          // Formulario B no puede limpiar usando el registro de Formulario A.
+          await expectLater(
+            stateB.limpiarRutasCompensatorias(registroA),
+            throwsStateError,
+          );
+
+          expect(llamadasStorage, 0);
+          expect(registroA.rutasRegistradas, isEmpty);
+        },
+      );
+
+      testWidgets(
+        'ciclo de vida: escritura iniciada, incierta y confirmada bloquean subidas y limpieza',
+        (tester) async {
+          var llamadasEliminar = 0;
+          final ctx = await _montarFormulario(
+            tester,
+            producto: _productoBase(),
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {},
+            onObtenerUrlStoragePorRuta: (ruta) async =>
+                'https://storage.test/$ruta',
+            onEliminarRutaStorage: (ruta) async {
+              llamadasEliminar++;
+            },
+          );
+
+          // 1. Escritura iniciada bloquea limpieza y nuevas subidas.
+          final regIniciada = ctx.state.crearRegistroIntentoSubida();
+          await tester.runAsync(
+            () => ctx.state.subirArchivoStorageConRuta(
+              productoId: ctx.state.idProductoOperacion,
+              bytes: _pngValido,
+              extension: 'png',
+              mimeType: 'image/png',
+              registroIntento: regIniciada,
+            ),
+          );
+          regIniciada.iniciarEscritura();
+          expect(regIniciada.escrituraIniciada, isTrue);
+          expect(regIniciada.permiteLimpiezaCompensatoria, isFalse);
+          expect(regIniciada.permiteSubidas, isFalse);
+
+          final resIniciada = await ctx.state.limpiarRutasCompensatorias(
+            regIniciada,
+          );
+          expect(resIniciada.rutasEliminadas, isEmpty);
+          expect(resIniciada.rutasOmitidasPorSeguridad, hasLength(1));
+          await tester.runAsync(() async {
+            await expectLater(
+              ctx.state.subirArchivoStorageConRuta(
+                productoId: ctx.state.idProductoOperacion,
+                bytes: _jpegValido,
+                extension: 'jpg',
+                mimeType: 'image/jpeg',
+                registroIntento: regIniciada,
+              ),
+              throwsStateError,
+            );
+          });
+
+          // 2. Escritura confirmada bloquea limpieza, subidas y no puede revertirse.
+          regIniciada.marcarEscrituraConfirmada();
+          expect(regIniciada.escrituraConfirmada, isTrue);
+          regIniciada.marcarEscrituraIncierta();
+          expect(regIniciada.escrituraConfirmada, isTrue);
+          expect(regIniciada.permiteLimpiezaCompensatoria, isFalse);
+
+          final resConfirmada = await ctx.state.limpiarRutasCompensatorias(
+            regIniciada,
+          );
+          expect(resConfirmada.rutasEliminadas, isEmpty);
+          expect(resConfirmada.rutasOmitidasPorSeguridad, hasLength(1));
+          expect(llamadasEliminar, 0);
+        },
+      );
+
+      testWidgets(
+        'ciclo de vida: subida activa y limpieza activa bloquean operaciones simultáneas y el cierre impide nuevas subidas',
+        (tester) async {
+          final completerSubida = Completer<void>.sync();
+          final completerLimpieza = Completer<void>.sync();
+          var fallarLimpieza = false;
+
+          final ctx = await _montarFormulario(
+            tester,
+            producto: _productoBase(),
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) => completerSubida.future,
+            onObtenerUrlStoragePorRuta: (ruta) async =>
+                'https://storage.test/$ruta',
+            onEliminarRutaStorage: (ruta) async {
+              await completerLimpieza.future;
+              if (fallarLimpieza) {
+                throw Exception('fallo simulado al eliminar');
+              }
+            },
+          );
+
+          final intento = ctx.state.crearRegistroIntentoSubida();
+
+          // Iniciar subida activa con Completer.
+          late Future<({String ruta, String url})> subidaEnCurso;
+          await tester.runAsync(() async {
+            subidaEnCurso = ctx.state.subirArchivoStorageConRuta(
+              productoId: ctx.state.idProductoOperacion,
+              bytes: _pngValido,
+              extension: 'png',
+              mimeType: 'image/png',
+              registroIntento: intento,
+            );
+            // Permitir que llegue hasta completerSubida.future.
+            await Future<void>.delayed(const Duration(milliseconds: 30));
+
+            expect(intento.subidaEnCurso, isTrue);
+            expect(intento.permiteSubidas, isFalse);
+
+            // Subida simultánea sobre el mismo intento: rechazada.
+            await expectLater(
+              ctx.state.subirArchivoStorageConRuta(
+                productoId: ctx.state.idProductoOperacion,
+                bytes: _jpegValido,
+                extension: 'jpg',
+                mimeType: 'image/jpeg',
+                registroIntento: intento,
+              ),
+              throwsStateError,
+            );
+
+            // Limpieza durante subida activa: rechazada.
+            await expectLater(
+              ctx.state.limpiarRutasCompensatorias(intento),
+              throwsStateError,
+            );
+
+            // Iniciar escritura durante subida activa: rechazado.
+            expect(() => intento.iniciarEscritura(), throwsStateError);
+
+            completerSubida.complete();
+            await subidaEnCurso;
+            expect(intento.estaAbierto, isTrue);
+          });
+
+          // Iniciar limpieza activa con Completer (simulando fallo individual).
+          fallarLimpieza = true;
+          await tester.runAsync(() async {
+            final limpiezaEnCurso = ctx.state.limpiarRutasCompensatorias(
+              intento,
+            );
+            expect(intento.limpiezaEnCurso, isTrue);
+
+            // Nueva subida durante limpieza activa: rechazada.
+            await expectLater(
+              ctx.state.subirArchivoStorageConRuta(
+                productoId: ctx.state.idProductoOperacion,
+                bytes: _webpValido,
+                extension: 'webp',
+                mimeType: 'image/webp',
+                registroIntento: intento,
+              ),
+              throwsStateError,
+            );
+
+            // Iniciar escritura durante limpieza activa: rechazado.
+            expect(() => intento.iniciarEscritura(), throwsStateError);
+
+            completerLimpieza.complete();
+            final resLimpieza = await limpiezaEnCurso;
+            expect(resLimpieza.tuvoErrores, isTrue);
+            expect(intento.cerradoTrasLimpieza, isTrue);
+
+            // Intento cerrado tras limpieza no acepta nuevas subidas ni escritura.
+            await expectLater(
+              ctx.state.subirArchivoStorageConRuta(
+                productoId: ctx.state.idProductoOperacion,
+                bytes: _pngValido,
+                extension: 'png',
+                mimeType: 'image/png',
+                registroIntento: intento,
+              ),
+              throwsStateError,
+            );
+            expect(() => intento.iniciarEscritura(), throwsStateError);
+          });
+        },
+      );
+    },
+  );
 }

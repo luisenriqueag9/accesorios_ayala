@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'dart:ui';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -31,6 +32,164 @@ class _ImagenAlbumPendiente {
     required this.mimeType,
     required this.extension,
   });
+}
+
+enum _EstadoRegistroSubidasIntento {
+  abierto,
+  subiendo,
+  limpiando,
+  cerradoTrasLimpieza,
+  escrituraIniciadaOIncierta,
+  escrituraConfirmada,
+}
+
+/// Registro aislado de rutas nuevas de Storage generadas durante un único
+/// intento de guardado, asociado exclusivamente al formulario propietario y
+/// protegido por un ciclo de vida explícito.
+class RegistroSubidasIntento {
+  final String productoId;
+  final String intentoId;
+  final Object _propietario;
+  final List<String> _rutasRegistradas = <String>[];
+  final Map<String, String> _urlsPorRuta = <String, String>{};
+  _EstadoRegistroSubidasIntento _estado = _EstadoRegistroSubidasIntento.abierto;
+
+  RegistroSubidasIntento._({
+    required this.productoId,
+    required this.intentoId,
+    required Object propietario,
+  }) : _propietario = propietario;
+
+  List<String> get rutasRegistradas =>
+      List<String>.unmodifiable(_rutasRegistradas);
+
+  Map<String, String> get urlsPorRuta =>
+      Map<String, String>.unmodifiable(_urlsPorRuta);
+
+  bool get estaAbierto => _estado == _EstadoRegistroSubidasIntento.abierto;
+
+  bool get subidaEnCurso => _estado == _EstadoRegistroSubidasIntento.subiendo;
+
+  bool get limpiezaEnCurso =>
+      _estado == _EstadoRegistroSubidasIntento.limpiando;
+
+  bool get cerradoTrasLimpieza =>
+      _estado == _EstadoRegistroSubidasIntento.cerradoTrasLimpieza;
+
+  bool get escrituraIniciada =>
+      _estado == _EstadoRegistroSubidasIntento.escrituraIniciadaOIncierta;
+
+  bool get escrituraConfirmada =>
+      _estado == _EstadoRegistroSubidasIntento.escrituraConfirmada;
+
+  bool get escrituraIncierta =>
+      _estado == _EstadoRegistroSubidasIntento.escrituraIniciadaOIncierta;
+
+  bool get permiteSubidas => _estado == _EstadoRegistroSubidasIntento.abierto;
+
+  bool get permiteLimpiezaCompensatoria =>
+      _estado == _EstadoRegistroSubidasIntento.abierto;
+
+  bool _perteneceA(Object propietario) => identical(_propietario, propietario);
+
+  void _iniciarSubida() {
+    if (_estado != _EstadoRegistroSubidasIntento.abierto) {
+      throw StateError(
+        'No se puede iniciar una subida en el estado actual del intento.',
+      );
+    }
+    _estado = _EstadoRegistroSubidasIntento.subiendo;
+  }
+
+  void _finalizarSubida() {
+    if (_estado == _EstadoRegistroSubidasIntento.subiendo) {
+      _estado = _EstadoRegistroSubidasIntento.abierto;
+    }
+  }
+
+  void _iniciarLimpieza() {
+    if (_estado != _EstadoRegistroSubidasIntento.abierto) {
+      throw StateError(
+        'No se puede iniciar la limpieza en el estado actual del intento.',
+      );
+    }
+    _estado = _EstadoRegistroSubidasIntento.limpiando;
+  }
+
+  void _finalizarLimpieza() {
+    if (_estado == _EstadoRegistroSubidasIntento.limpiando) {
+      _estado = _EstadoRegistroSubidasIntento.cerradoTrasLimpieza;
+    }
+  }
+
+  void _registrarRutaAntesDeSubir(String ruta) {
+    if (!_rutasRegistradas.contains(ruta)) {
+      _rutasRegistradas.add(ruta);
+    }
+  }
+
+  void _registrarUrlObtenida(String ruta, String url) {
+    if (_rutasRegistradas.contains(ruta)) {
+      _urlsPorRuta[ruta] = url;
+    }
+  }
+
+  /// Transición explícita previa a iniciar la escritura en Firestore: bloquea
+  /// nuevas subidas y cualquier limpieza compensatoria mientras el resultado
+  /// sea incierto.
+  void iniciarEscritura() {
+    if (_estado != _EstadoRegistroSubidasIntento.abierto) {
+      throw StateError(
+        'No se puede iniciar la escritura en Firestore en el estado actual del intento.',
+      );
+    }
+    _estado = _EstadoRegistroSubidasIntento.escrituraIniciadaOIncierta;
+  }
+
+  void marcarEscrituraConfirmada() {
+    if (_estado == _EstadoRegistroSubidasIntento.escrituraConfirmada) {
+      return;
+    }
+    if (_estado != _EstadoRegistroSubidasIntento.abierto &&
+        _estado != _EstadoRegistroSubidasIntento.escrituraIniciadaOIncierta) {
+      throw StateError(
+        'No se puede confirmar la escritura en el estado actual del intento.',
+      );
+    }
+    _estado = _EstadoRegistroSubidasIntento.escrituraConfirmada;
+  }
+
+  void marcarEscrituraIncierta() {
+    if (_estado == _EstadoRegistroSubidasIntento.escrituraConfirmada) {
+      return;
+    }
+    if (_estado != _EstadoRegistroSubidasIntento.abierto &&
+        _estado != _EstadoRegistroSubidasIntento.escrituraIniciadaOIncierta) {
+      throw StateError(
+        'No se puede marcar escritura incierta en el estado actual del intento.',
+      );
+    }
+    _estado = _EstadoRegistroSubidasIntento.escrituraIniciadaOIncierta;
+  }
+}
+
+/// Resultado detallado de la limpieza compensatoria de un intento de guardado.
+class ResultadoLimpiezaCompensatoria {
+  final List<String> rutasEliminadas;
+  final List<String> rutasOmitidasPorSeguridad;
+  final Map<String, Object> erroresPorRuta;
+
+  ResultadoLimpiezaCompensatoria({
+    required List<String> rutasEliminadas,
+    required List<String> rutasOmitidasPorSeguridad,
+    required Map<String, Object> erroresPorRuta,
+  }) : rutasEliminadas = List<String>.unmodifiable(rutasEliminadas),
+       rutasOmitidasPorSeguridad = List<String>.unmodifiable(
+         rutasOmitidasPorSeguridad,
+       ),
+       erroresPorRuta = Map<String, Object>.unmodifiable(erroresPorRuta);
+
+  bool get tuvoErrores => erroresPorRuta.isNotEmpty;
 }
 
 class RegistrarProductoView extends StatefulWidget {
@@ -93,6 +252,20 @@ class RegistrarProductoView extends StatefulWidget {
   })?
   subirImagenPrincipal;
 
+  /// Inyección opcional para pruebas de subida segura por ruta (`putData`).
+  final Future<void> Function({
+    required String ruta,
+    required Uint8List bytes,
+    required String contentType,
+  })?
+  subirBytesStorageConRuta;
+
+  /// Inyección opcional para pruebas de obtención de URL (`getDownloadURL`).
+  final Future<String> Function(String ruta)? obtenerUrlStoragePorRuta;
+
+  /// Inyección opcional para pruebas de limpieza compensatoria (`delete`).
+  final Future<void> Function(String ruta)? eliminarRutaStorage;
+
   const RegistrarProductoView({
     super.key,
     this.producto,
@@ -105,6 +278,9 @@ class RegistrarProductoView extends StatefulWidget {
     this.seleccionarImagenPrincipal,
     this.seleccionarImagenesMultiples,
     this.subirImagenPrincipal,
+    this.subirBytesStorageConRuta,
+    this.obtenerUrlStoragePorRuta,
+    this.eliminarRutaStorage,
   });
 
   @override
@@ -119,10 +295,21 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
   static const Color _grisTexto = Color(0xFF6E6566);
   static const Color _bordeSuave = Color(0xFFF0DDE0);
 
+  static final Random _randomSeguro = Random.secure();
+  static int _contadorRutasStorage = 0;
+  static final RegExp _patronSegmentoSeguro = RegExp(r'^[A-Za-z0-9_-]+$');
+  static const Map<String, String> _mimePorExtensionPermitida = {
+    'jpg': 'image/jpeg',
+    'png': 'image/png',
+    'webp': 'image/webp',
+  };
+
   final nombreCtrl = TextEditingController();
   final descripcionCtrl = TextEditingController();
   final precioCtrl = TextEditingController();
 
+  final Object _propietarioRegistros = Object();
+  late final String _idProductoOperacion;
   Uint8List? imagenBytes;
   String? _imagenPrincipalMimeType;
   String? _imagenPrincipalExtension;
@@ -186,6 +373,280 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
   String? get imagenPrincipalMimeType => _imagenPrincipalMimeType;
 
   String? get imagenPrincipalExtension => _imagenPrincipalExtension;
+
+  String get idProductoOperacion => _idProductoOperacion;
+
+  bool get idProductoOperacionEsSeguroParaStorage =>
+      esSegmentoRutaStorageSeguro(_idProductoOperacion);
+
+  static String _generarEntropiaHex128() {
+    final buffer = StringBuffer();
+    // 16 bytes * 8 bits = 128 bits; nextInt(256) es seguro en Dart VM y Web/JS.
+    for (var i = 0; i < 16; i++) {
+      buffer.write(
+        _randomSeguro.nextInt(256).toRadixString(16).padLeft(2, '0'),
+      );
+    }
+    return buffer.toString();
+  }
+
+  static String _generarIdProductoNuevo() {
+    _contadorRutasStorage = (_contadorRutasStorage + 1) % 1000000;
+    final timestamp = DateTime.now().millisecondsSinceEpoch;
+    final entropia = _generarEntropiaHex128();
+    return 'prod_${timestamp}_${_contadorRutasStorage}_$entropia';
+  }
+
+  static bool esSegmentoRutaStorageSeguro(String segmento) {
+    if (segmento.isEmpty || segmento == '.' || segmento == '..') {
+      return false;
+    }
+    return _patronSegmentoSeguro.hasMatch(segmento);
+  }
+
+  /// Genera una ruta única en Firebase Storage bajo `productos/{productoId}/`
+  /// combinando marca temporal, contador secuencial y 128 bits de entropía.
+  static String generarRutaUnicaStorage(String productoId, String extension) {
+    if (!esSegmentoRutaStorageSeguro(productoId)) {
+      throw ArgumentError.value(
+        productoId,
+        'productoId',
+        'El identificador del producto no es seguro para una ruta de Storage.',
+      );
+    }
+
+    final ext = extension.trim().toLowerCase();
+    if (!_mimePorExtensionPermitida.containsKey(ext)) {
+      throw ArgumentError.value(
+        extension,
+        'extension',
+        'Extensión de imagen no permitida. Usa únicamente jpg, png o webp.',
+      );
+    }
+
+    _contadorRutasStorage = (_contadorRutasStorage + 1) % 1000000;
+    final timestamp = DateTime.now().millisecondsSinceEpoch;
+    final entropia = _generarEntropiaHex128();
+    return 'productos/$productoId/${timestamp}_${_contadorRutasStorage}_$entropia.$ext';
+  }
+
+  static bool _esRutaValidaParaLimpieza(
+    String ruta, {
+    required String productoId,
+  }) {
+    if (!esSegmentoRutaStorageSeguro(productoId)) return false;
+
+    final segmentos = ruta.split('/');
+    if (segmentos.length != 3) return false;
+    if (segmentos[0] != 'productos') return false;
+    if (segmentos[1] != productoId) return false;
+
+    final archivo = segmentos[2];
+    if (archivo.isEmpty || archivo == '.' || archivo == '..') return false;
+    if (archivo.contains('\\') || archivo.contains('..')) return false;
+
+    final punto = archivo.lastIndexOf('.');
+    if (punto <= 0 || punto == archivo.length - 1) return false;
+    final nombreBase = archivo.substring(0, punto);
+    final ext = archivo.substring(punto + 1).toLowerCase();
+    return esSegmentoRutaStorageSeguro(nombreBase) &&
+        _mimePorExtensionPermitida.containsKey(ext);
+  }
+
+  /// Crea un registro aislado para rastrear exclusivamente las rutas nuevas
+  /// generadas en un intento de guardado perteneciente a este formulario.
+  RegistroSubidasIntento crearRegistroIntentoSubida() {
+    _contadorRutasStorage = (_contadorRutasStorage + 1) % 1000000;
+    final intentoId =
+        'intento_${DateTime.now().millisecondsSinceEpoch}_${_contadorRutasStorage}_${_generarEntropiaHex128()}';
+    return RegistroSubidasIntento._(
+      productoId: _idProductoOperacion,
+      intentoId: intentoId,
+      propietario: _propietarioRegistros,
+    );
+  }
+
+  void _verificarPropiedadRegistro(
+    RegistroSubidasIntento registroIntento, {
+    String? productoIdEsperado,
+  }) {
+    if (!registroIntento._perteneceA(_propietarioRegistros)) {
+      throw StateError(
+        'El registro de subida pertenece a otra instancia del formulario.',
+      );
+    }
+    if (registroIntento.productoId != _idProductoOperacion) {
+      throw StateError(
+        'El registro de subida no corresponde al producto de este formulario.',
+      );
+    }
+    if (productoIdEsperado != null &&
+        productoIdEsperado != registroIntento.productoId) {
+      throw ArgumentError(
+        'El registro del intento no corresponde al producto indicado.',
+      );
+    }
+  }
+
+  Future<void> _subirBytesPorDefecto({
+    required String ruta,
+    required Uint8List bytes,
+    required String contentType,
+  }) async {
+    final ref = FirebaseStorage.instance.ref().child(ruta);
+    await ref.putData(bytes, SettableMetadata(contentType: contentType));
+  }
+
+  Future<String> _obtenerUrlPorDefecto(String ruta) {
+    return FirebaseStorage.instance.ref().child(ruta).getDownloadURL();
+  }
+
+  Future<void> _eliminarRutaPorDefecto(String ruta) {
+    return FirebaseStorage.instance.ref().child(ruta).delete();
+  }
+
+  /// Valida el contenido real de la fotografía y la sube a una ruta única de
+  /// Storage, registrando la ruta en [registroIntento] antes de `putData()`.
+  Future<({String ruta, String url})> subirArchivoStorageConRuta({
+    required String productoId,
+    required Uint8List bytes,
+    required String extension,
+    required String mimeType,
+    required RegistroSubidasIntento registroIntento,
+  }) async {
+    _verificarPropiedadRegistro(
+      registroIntento,
+      productoIdEsperado: productoId,
+    );
+
+    // Bloqueo síncrono ANTES del primer await para evitar condiciones de carrera.
+    registroIntento._iniciarSubida();
+    try {
+      final ext = extension.trim().toLowerCase();
+      final mimeEsperado = _mimePorExtensionPermitida[ext];
+      final mime = mimeType.trim().toLowerCase();
+      if (mimeEsperado == null || mime != mimeEsperado) {
+        throw ArgumentError(
+          'La extensión ($extension) y el tipo MIME ($mimeType) no corresponden a un formato permitido.',
+        );
+      }
+
+      // Validación completa del contenido real (vacío, <= 5 MiB, bytes mágicos y decodificación).
+      final validacion = await _validarImagenBytes(bytes);
+      if (validacion.formato == null) {
+        throw ArgumentError(
+          validacion.error ?? 'La fotografía no es válida para subir.',
+        );
+      }
+      if (validacion.formato!.extension != ext ||
+          validacion.formato!.mimeType != mime) {
+        throw ArgumentError(
+          'El formato real de la fotografía (${validacion.formato!.mimeType}) no coincide con la extensión ($ext) o el tipo MIME ($mime).',
+        );
+      }
+
+      final ruta = generarRutaUnicaStorage(productoId, ext);
+      // Registrar la ruta ANTES de iniciar cualquier operación contra Storage.
+      registroIntento._registrarRutaAntesDeSubir(ruta);
+
+      final subirBytes =
+          widget.subirBytesStorageConRuta ?? _subirBytesPorDefecto;
+      await subirBytes(ruta: ruta, bytes: bytes, contentType: mime);
+
+      final obtenerUrl =
+          widget.obtenerUrlStoragePorRuta ?? _obtenerUrlPorDefecto;
+      final url = (await obtenerUrl(ruta)).trim();
+      if (url.isEmpty) {
+        throw StateError(
+          'No se obtuvo una URL válida tras subir la fotografía.',
+        );
+      }
+
+      registroIntento._registrarUrlObtenida(ruta, url);
+      return (ruta: ruta, url: url);
+    } finally {
+      registroIntento._finalizarSubida();
+    }
+  }
+
+  /// Elimina de forma controlada únicamente las rutas nuevas registradas en
+  /// [registroIntento], siempre que pertenezca a este formulario y no exista
+  /// una operación activa ni una escritura iniciada, incierta o confirmada.
+  Future<ResultadoLimpiezaCompensatoria> limpiarRutasCompensatorias(
+    RegistroSubidasIntento registroIntento,
+  ) async {
+    _verificarPropiedadRegistro(registroIntento);
+
+    if (registroIntento.subidaEnCurso || registroIntento.limpiezaEnCurso) {
+      throw StateError(
+        'No se puede ejecutar la limpieza mientras existe una operación activa en el intento.',
+      );
+    }
+
+    final rutas = registroIntento.rutasRegistradas;
+    if (!registroIntento.permiteLimpiezaCompensatoria) {
+      return ResultadoLimpiezaCompensatoria(
+        rutasEliminadas: const <String>[],
+        rutasOmitidasPorSeguridad: rutas,
+        erroresPorRuta: const <String, Object>{},
+      );
+    }
+
+    // Bloqueo síncrono ANTES del primer await; el intento queda cerrado al finalizar.
+    registroIntento._iniciarLimpieza();
+    try {
+      if (rutas.isEmpty) {
+        return ResultadoLimpiezaCompensatoria(
+          rutasEliminadas: const <String>[],
+          rutasOmitidasPorSeguridad: const <String>[],
+          erroresPorRuta: const <String, Object>{},
+        );
+      }
+
+      final eliminadas = <String>[];
+      final omitidas = <String>[];
+      final errores = <String, Object>{};
+      final eliminarRuta =
+          widget.eliminarRutaStorage ?? _eliminarRutaPorDefecto;
+
+      for (final ruta in rutas) {
+        if (!_esRutaValidaParaLimpieza(
+          ruta,
+          productoId: registroIntento.productoId,
+        )) {
+          omitidas.add(ruta);
+          continue;
+        }
+
+        try {
+          await eliminarRuta(ruta);
+          eliminadas.add(ruta);
+        } on FirebaseException catch (e) {
+          if (e.code == 'object-not-found') {
+            eliminadas.add(ruta);
+          } else {
+            debugPrint(
+              'Advertencia: error en limpieza compensatoria de $ruta: [${e.code}] ${e.message}',
+            );
+            errores[ruta] = e;
+          }
+        } catch (e) {
+          debugPrint(
+            'Advertencia: error en limpieza compensatoria de $ruta: $e',
+          );
+          errores[ruta] = e;
+        }
+      }
+
+      return ResultadoLimpiezaCompensatoria(
+        rutasEliminadas: eliminadas,
+        rutasOmitidasPorSeguridad: omitidas,
+        erroresPorRuta: errores,
+      );
+    } finally {
+      registroIntento._finalizarLimpieza();
+    }
+  }
 
   Future<String?> subirImagenStorage(
     Uint8List bytes, {
@@ -353,6 +814,8 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
   @override
   void initState() {
     super.initState();
+
+    _idProductoOperacion = widget.producto?.id ?? _generarIdProductoNuevo();
 
     if (widget.producto != null) {
       nombreCtrl.text = widget.producto!.nombre;
