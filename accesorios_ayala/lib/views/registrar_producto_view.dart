@@ -266,6 +266,11 @@ class RegistrarProductoView extends StatefulWidget {
   /// Inyección opcional para pruebas de limpieza compensatoria (`delete`).
   final Future<void> Function(String ruta)? eliminarRutaStorage;
 
+  /// Inyección opcional para pruebas de verificación directa al servidor.
+  /// Si es `null` se usa [ProductoController.obtenerProductoServidor].
+  final Future<LecturaProductoServidor> Function(String id)?
+  obtenerProductoServidor;
+
   const RegistrarProductoView({
     super.key,
     this.producto,
@@ -281,6 +286,7 @@ class RegistrarProductoView extends StatefulWidget {
     this.subirBytesStorageConRuta,
     this.obtenerUrlStoragePorRuta,
     this.eliminarRutaStorage,
+    this.obtenerProductoServidor,
   });
 
   @override
@@ -315,6 +321,9 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
   String? _imagenPrincipalExtension;
   bool _guardando = false;
   bool _seleccionandoImagenes = false;
+  bool _escrituraInciertaActiva = false;
+  bool _guardadoConfirmado = false;
+  String? _mensajeProgresoGuardado;
 
   // Estado interno del álbum de imágenes adicionales (solo en memoria en Etapa 2B).
   final List<String> _imagenesExistentes = <String>[];
@@ -338,9 +347,18 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
           .clamp(0, RegistrarProductoView.maxImagenesAdicionales);
 
   bool get puedeAgregarImagenesAlbum =>
-      !_guardando && !_seleccionandoImagenes && espaciosDisponiblesAlbum > 0;
+      !_guardando &&
+      !_seleccionandoImagenes &&
+      !_escrituraInciertaActiva &&
+      espaciosDisponiblesAlbum > 0;
 
   bool get seleccionandoImagenes => _seleccionandoImagenes;
+
+  bool get escrituraInciertaActiva => _escrituraInciertaActiva;
+
+  bool get guardadoConfirmado => _guardadoConfirmado;
+
+  String? get mensajeProgresoGuardado => _mensajeProgresoGuardado;
 
   bool get _interfazAlbumHabilitada =>
       widget.mostrarInterfazAlbumExperimental ??
@@ -348,9 +366,6 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
 
   bool get tieneCambiosPendientesAlbum =>
       _imagenesNuevas.isNotEmpty || _imagenesExistentesRetiradas.isNotEmpty;
-
-  bool get _guardadoBloqueadoPorAlbum =>
-      _interfazAlbumHabilitada && tieneCambiosPendientesAlbum;
 
   List<String> get imagenesExistentesAlbum =>
       List<String>.unmodifiable(_imagenesExistentes);
@@ -871,7 +886,9 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
   }
 
   Future<void> seleccionarImagen() async {
-    if (_guardando || _seleccionandoImagenes) return;
+    if (_guardando || _seleccionandoImagenes || _escrituraInciertaActiva) {
+      return;
+    }
 
     _establecerSeleccionandoImagenes(true);
     try {
@@ -918,7 +935,9 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
   }
 
   Future<void> seleccionarImagenesAdicionales() async {
-    if (_guardando || _seleccionandoImagenes) return;
+    if (_guardando || _seleccionandoImagenes || _escrituraInciertaActiva) {
+      return;
+    }
 
     final disponibles = espaciosDisponiblesAlbum;
     if (disponibles <= 0) {
@@ -1037,7 +1056,9 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
   }
 
   void retirarImagenNueva(String idLocal) {
-    if (_guardando || _seleccionandoImagenes) return;
+    if (_guardando || _seleccionandoImagenes || _escrituraInciertaActiva) {
+      return;
+    }
     final indice = _imagenesNuevas.indexWhere((e) => e.idLocal == idLocal);
     if (indice < 0) return;
 
@@ -1047,7 +1068,9 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
   }
 
   void retirarImagenExistente(String url) {
-    if (_guardando || _seleccionandoImagenes) return;
+    if (_guardando || _seleccionandoImagenes || _escrituraInciertaActiva) {
+      return;
+    }
     if (!_imagenesExistentes.contains(url)) return;
 
     setState(() {
@@ -1058,12 +1081,92 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
     });
   }
 
-  Future<void> guardar() async {
-    if (_guardando || _seleccionandoImagenes) return;
+  void _actualizarProgresoGuardado(String? mensaje) {
+    if (_mensajeProgresoGuardado == mensaje) return;
+    if (mounted) {
+      setState(() {
+        _mensajeProgresoGuardado = mensaje;
+      });
+    } else {
+      _mensajeProgresoGuardado = mensaje;
+    }
+  }
 
-    if (_guardadoBloqueadoPorAlbum) {
+  void _establecerEscrituraInciertaActiva(bool valor) {
+    if (_escrituraInciertaActiva == valor) return;
+    if (mounted) {
+      setState(() {
+        _escrituraInciertaActiva = valor;
+      });
+    } else {
+      _escrituraInciertaActiva = valor;
+    }
+  }
+
+  void _establecerGuardadoConfirmado(bool valor) {
+    if (_guardadoConfirmado == valor) return;
+    if (mounted) {
+      setState(() {
+        _guardadoConfirmado = valor;
+      });
+    } else {
+      _guardadoConfirmado = valor;
+    }
+  }
+
+  static bool _listasIgualesEnOrden(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  /// Compara todos los campos persistidos de [esperado] frente al documento
+  /// [remoto] leído directamente desde el servidor.
+  static bool coincideProductoCompleto(Producto esperado, Producto remoto) {
+    if (remoto.id != esperado.id) return false;
+    if (remoto.nombre != esperado.nombre) return false;
+    if (remoto.descripcion != esperado.descripcion) return false;
+    if ((remoto.precio - esperado.precio).abs() > 0.0001) return false;
+    if ((remoto.imageUrl?.trim() ?? '') != (esperado.imageUrl?.trim() ?? '')) {
+      return false;
+    }
+    if (remoto.visibleCatalogo != esperado.visibleCatalogo) return false;
+    if (!_listasIgualesEnOrden(
+      remoto.imagenesAdicionales,
+      esperado.imagenesAdicionales,
+    )) {
+      return false;
+    }
+    if (!_listasIgualesEnOrden(remoto.categoriaIds, esperado.categoriaIds)) {
+      return false;
+    }
+    return true;
+  }
+
+  Future<bool> _verificarEscrituraEnServidor(Producto esperado) async {
+    try {
+      final lectura = await (widget.obtenerProductoServidor ??
+          ProductoController.obtenerProductoServidor)(esperado.id);
+      if (!lectura.esConfirmacionConfiable || lectura.producto == null) {
+        return false;
+      }
+      return coincideProductoCompleto(esperado, lectura.producto!);
+    } catch (e) {
+      debugPrint(
+        'Advertencia: no se pudo verificar el producto ${esperado.id} en el servidor: $e',
+      );
+      return false;
+    }
+  }
+
+  Future<void> guardar() async {
+    if (_guardando || _seleccionandoImagenes || _guardadoConfirmado) return;
+
+    if (_escrituraInciertaActiva) {
       _mostrarMensaje(
-        'El guardado de cambios en el álbum todavía no está disponible.',
+        'No se pudo confirmar el guardado anterior. Recarga el listado de productos antes de intentar guardar nuevamente.',
       );
       return;
     }
@@ -1099,78 +1202,208 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
       return;
     }
 
+    // Copia estable de los datos del formulario antes del primer await.
+    final usarAlbumEditable = _interfazAlbumHabilitada;
+    final existentesSnapshot = usarAlbumEditable
+        ? List<String>.of(_imagenesExistentes)
+        : List<String>.of(
+            widget.producto?.imagenesAdicionales ?? const <String>[],
+          );
+    final nuevasSnapshot = usarAlbumEditable
+        ? List<_ImagenAlbumPendiente>.of(_imagenesNuevas)
+        : const <_ImagenAlbumPendiente>[];
+
+    // Validar límite de 5 imágenes adicionales sin truncar datos anteriores.
+    final totalAdicionalesObjetivo =
+        existentesSnapshot.length + nuevasSnapshot.length;
+    if (usarAlbumEditable &&
+        totalAdicionalesObjetivo >
+            RegistrarProductoView.maxImagenesAdicionales) {
+      _mostrarMensaje(
+        'El álbum supera el máximo de ${RegistrarProductoView.maxImagenesAdicionales} fotografías adicionales. Retira fotografías antes de guardar.',
+      );
+      return;
+    }
+
+    final productoId = _idProductoOperacion;
+    final principalBytesSnapshot = imagenBytes;
+    final principalExtSnapshot = _imagenPrincipalExtension ?? 'jpg';
+    final principalMimeSnapshot = _imagenPrincipalMimeType ?? 'image/jpeg';
+    final categoriasSnapshot = _categoriasSeleccionadas.toList();
+    final visibleCatalogoSnapshot = widget.producto?.visibleCatalogo ?? true;
+
+    final requiereSubidaSeguraPrincipal =
+        principalBytesSnapshot != null && widget.subirImagenPrincipal == null;
+    if ((requiereSubidaSeguraPrincipal || nuevasSnapshot.isNotEmpty) &&
+        !esSegmentoRutaStorageSeguro(productoId)) {
+      _mostrarMensaje(
+        'El identificador del producto no es compatible con Firebase Storage. No se pudieron subir las fotografías.',
+      );
+      return;
+    }
+
+    final totalSubidas =
+        (principalBytesSnapshot != null ? 1 : 0) + nuevasSnapshot.length;
+
     setState(() {
       _guardando = true;
+      _mensajeProgresoGuardado = totalSubidas > 0
+          ? 'Preparando fotografías...'
+          : 'Guardando producto...';
     });
 
-    try {
-      String imageUrlFinal;
-      if (imagenBytes != null) {
-        final extension = _imagenPrincipalExtension ?? 'jpg';
-        final contentType = _imagenPrincipalMimeType ?? 'image/jpeg';
-        final imageUrlSubida = await (widget.subirImagenPrincipal ??
-            (
-              Uint8List bytes, {
-              required String extension,
-              required String contentType,
-            }) => subirImagenStorage(
-              bytes,
-              extension: extension,
-              contentType: contentType,
-            ))(
-          imagenBytes!,
-          extension: extension,
-          contentType: contentType,
-        );
-        if (!mounted) return;
+    final registroIntento = crearRegistroIntentoSubida();
 
-        if (imageUrlSubida == null) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Error subiendo imagen')),
+    try {
+      // Fase 1: Subidas secuenciales a Firebase Storage antes de tocar Firestore.
+      String imageUrlFinal;
+      final urlsAdicionalesSubidas = <String>[];
+      var indiceSubida = 0;
+
+      try {
+        if (principalBytesSnapshot != null) {
+          indiceSubida++;
+          _actualizarProgresoGuardado(
+            'Subiendo fotografía $indiceSubida de $totalSubidas...',
           );
-          return;
+
+          if (widget.subirImagenPrincipal != null) {
+            final imageUrlSubida = await widget.subirImagenPrincipal!(
+              principalBytesSnapshot,
+              extension: principalExtSnapshot,
+              contentType: principalMimeSnapshot,
+            );
+            if (imageUrlSubida == null || imageUrlSubida.trim().isEmpty) {
+              throw StateError('Error subiendo imagen');
+            }
+            imageUrlFinal = imageUrlSubida.trim();
+          } else {
+            final subidaPrincipal = await subirArchivoStorageConRuta(
+              productoId: productoId,
+              bytes: principalBytesSnapshot,
+              extension: principalExtSnapshot,
+              mimeType: principalMimeSnapshot,
+              registroIntento: registroIntento,
+            );
+            imageUrlFinal = subidaPrincipal.url;
+          }
+        } else {
+          imageUrlFinal = urlExistente!;
         }
-        imageUrlFinal = imageUrlSubida;
-      } else {
-        imageUrlFinal = urlExistente!;
+
+        for (final nueva in nuevasSnapshot) {
+          indiceSubida++;
+          _actualizarProgresoGuardado(
+            'Subiendo fotografía $indiceSubida de $totalSubidas...',
+          );
+          final subidaAdicional = await subirArchivoStorageConRuta(
+            productoId: productoId,
+            bytes: nueva.bytes,
+            extension: nueva.extension,
+            mimeType: nueva.mimeType,
+            registroIntento: registroIntento,
+          );
+          urlsAdicionalesSubidas.add(subidaAdicional.url);
+        }
+      } catch (e) {
+        debugPrint('Error subiendo fotografías del producto $productoId: $e');
+        // Limpieza compensatoria incondicional (no depende de mounted) solo de
+        // las rutas nuevas registradas en este intento antes de tocar Firestore.
+        await limpiarRutasCompensatorias(registroIntento);
+        if (!mounted) return;
+        _mostrarMensaje(
+          'Error al subir las fotografías. Conservamos tus datos; intenta nuevamente.',
+        );
+        return;
       }
 
+      // Fase 2: Escritura única en Firestore con el Producto completo.
       final producto = Producto(
-        id:
-            widget.producto?.id ??
-            DateTime.now().millisecondsSinceEpoch.toString(),
+        id: productoId,
         nombre: nombre,
         descripcion: descripcion,
         precio: precio,
         imageUrl: imageUrlFinal,
-        imagenesAdicionales:
-            widget.producto?.imagenesAdicionales ?? const <String>[],
-        visibleCatalogo: widget.producto?.visibleCatalogo ?? true,
-        categoriaIds: _categoriasSeleccionadas.toList(),
+        imagenesAdicionales: <String>[
+          ...existentesSnapshot,
+          ...urlsAdicionalesSubidas,
+        ],
+        visibleCatalogo: visibleCatalogoSnapshot,
+        categoriaIds: categoriasSnapshot,
       );
 
-      await (widget.guardarProducto ?? ProductoController.guardarProducto)(
-        producto,
-      );
-      if (!mounted) return;
+      _actualizarProgresoGuardado('Guardando producto...');
+      // Bloquear nuevas subidas y cualquier limpieza compensatoria ANTES de escribir.
+      registroIntento.iniciarEscritura();
 
-      if (widget.integrado) {
-        widget.onGuardado?.call();
-      } else {
-        Navigator.pop(context, true);
+      var escrituraConfirmada = false;
+      try {
+        await (widget.guardarProducto ?? ProductoController.guardarProducto)(
+          producto,
+        );
+        registroIntento.marcarEscrituraConfirmada();
+        escrituraConfirmada = true;
+      } catch (e) {
+        debugPrint(
+          'Advertencia: resultado incierto al guardar producto $productoId en Firestore: $e',
+        );
+        // Mantener bloqueada la limpieza compensatoria y verificar desde el servidor.
+        registroIntento.marcarEscrituraIncierta();
+
+        final confirmadoDesdeServidor = await _verificarEscrituraEnServidor(
+          producto,
+        );
+        if (confirmadoDesdeServidor) {
+          registroIntento.marcarEscrituraConfirmada();
+          escrituraConfirmada = true;
+        }
       }
-    } catch (_) {
+
+      if (!escrituraConfirmada) {
+        // La incertidumbre persiste: NO eliminar archivos nuevos y bloquear
+        // nuevos guardados desde esta instancia del formulario.
+        _establecerEscrituraInciertaActiva(true);
+        if (!mounted) return;
+        _mostrarMensaje(
+          'No se pudo confirmar si el producto se guardó en el servidor. Recarga la lista de productos para verificar antes de intentar nuevamente.',
+        );
+        return;
+      }
+
+      // Fase 3: Actualización de interfaz, navegación y callback onGuardado.
+      // Separada del bloque de persistencia para que un error de UI jamás
+      // marque la escritura confirmada como incierta ni repita el guardado.
+      _establecerGuardadoConfirmado(true);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No se pudo guardar el producto. Intenta nuevamente.'),
-        ),
-      );
+
+      try {
+        if (widget.integrado) {
+          widget.onGuardado?.call();
+        } else {
+          Navigator.pop(context, true);
+        }
+        if (mounted) {
+          _mostrarMensaje('Producto guardado correctamente.');
+        }
+      } catch (e) {
+        debugPrint(
+          'Advertencia: el producto $productoId se guardó correctamente, pero falló la actualización de la pantalla: $e',
+        );
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).clearSnackBars();
+        _mostrarMensaje(
+          'El producto fue guardado correctamente, pero no se pudo actualizar la pantalla. Vuelve al listado para ver los cambios.',
+        );
+      }
     } finally {
       if (mounted) {
         setState(() {
           _guardando = false;
+          _mensajeProgresoGuardado = null;
         });
+      } else {
+        _guardando = false;
+        _mensajeProgresoGuardado = null;
       }
     }
   }
@@ -1247,7 +1480,7 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
       child: Column(
         children: [
           InkWell(
-            onTap: (_guardando || _seleccionandoImagenes)
+            onTap: (_guardando || _seleccionandoImagenes || _escrituraInciertaActiva)
                 ? null
                 : seleccionarImagen,
             borderRadius: BorderRadius.circular(18),
@@ -1267,7 +1500,8 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
           ),
           const SizedBox(height: 10),
           TextButton.icon(
-            onPressed: (_guardando || _seleccionandoImagenes)
+            onPressed:
+                (_guardando || _seleccionandoImagenes || _escrituraInciertaActiva)
                 ? null
                 : seleccionarImagen,
             icon: const Icon(Icons.photo_camera_outlined, size: 18),
@@ -1447,7 +1681,8 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
     required VoidCallback onVerPrevia,
     required VoidCallback onRetirar,
   }) {
-    final deshabilitado = _guardando || _seleccionandoImagenes;
+    final deshabilitado =
+        _guardando || _seleccionandoImagenes || _escrituraInciertaActiva;
 
     return SizedBox(
       key: tileKey,
@@ -1766,42 +2001,6 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
                 ),
             ],
           ),
-          if (_guardadoBloqueadoPorAlbum) ...[
-            const SizedBox(height: 12),
-            Container(
-              key: const ValueKey('aviso-guardado-album-pendiente'),
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: _rosaSuave,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: _rojoMarca.withValues(alpha: 0.35),
-                ),
-              ),
-              child: const Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    Icons.info_outline_rounded,
-                    size: 18,
-                    color: _rojoMarca,
-                  ),
-                  SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'El guardado del álbum todavía no está disponible. Puedes cancelar la edición sin modificar el producto.',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: _negroElegante,
-                        height: 1.35,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
         ],
       ),
     );
@@ -2116,6 +2315,42 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
                   ),
                   const SizedBox(height: 20),
                   _construirSeccionCategorias(),
+                  if (_escrituraInciertaActiva) ...[
+                    const SizedBox(height: 16),
+                    Container(
+                      key: const ValueKey('aviso-escritura-incierta'),
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: _rosaSuave,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: _rojoMarca.withValues(alpha: 0.40),
+                        ),
+                      ),
+                      child: const Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.warning_amber_rounded,
+                            size: 20,
+                            color: _rojoMarca,
+                          ),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'No se pudo confirmar si el guardado anterior se completó en el servidor. Recarga el listado de productos para verificar antes de intentar guardar nuevamente.',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: _negroElegante,
+                                height: 1.35,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 24),
                   Wrap(
                     alignment: WrapAlignment.end,
@@ -2141,7 +2376,8 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
                         onPressed:
                             (_guardando ||
                                 _seleccionandoImagenes ||
-                                _guardadoBloqueadoPorAlbum)
+                                _escrituraInciertaActiva ||
+                                _guardadoConfirmado)
                             ? null
                             : guardar,
                         style: ElevatedButton.styleFrom(
@@ -2160,10 +2396,10 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
                           ),
                         ),
                         child: _guardando
-                            ? const Row(
+                            ? Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  SizedBox(
+                                  const SizedBox(
                                     width: 16,
                                     height: 16,
                                     child: CircularProgressIndicator(
@@ -2171,8 +2407,14 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
                                       color: Colors.white,
                                     ),
                                   ),
-                                  SizedBox(width: 10),
-                                  Text('Guardando...'),
+                                  const SizedBox(width: 10),
+                                  Flexible(
+                                    child: Text(
+                                      _mensajeProgresoGuardado ??
+                                          'Guardando...',
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
                                 ],
                               )
                             : Text(

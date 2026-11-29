@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:accesorios_ayala/controllers/producto_controller.dart';
 import 'package:accesorios_ayala/models/categoria.dart';
 import 'package:accesorios_ayala/models/producto.dart';
 import 'package:accesorios_ayala/views/registrar_producto_view.dart';
@@ -89,7 +90,12 @@ Future<({_ArnesAlbum arnes, RegistrarProductoViewState state})> _montarFormulari
   Producto? producto,
   bool? mostrarInterfazAlbumExperimental,
   Size tamanoPantalla = const Size(1200, 2400),
+  VoidCallback? onGuardado,
   VoidCallback? onCancelar,
+  bool usarSubirImagenPrincipalLegacy = true,
+  Future<void> Function(Producto producto)? onGuardarProducto,
+  Future<LecturaProductoServidor> Function(String id)?
+  onObtenerProductoServidor,
   Future<XFile?> Function()? onPickSingle,
   Future<List<XFile>> Function()? onPickMulti,
   Future<void> Function({
@@ -116,13 +122,18 @@ Future<({_ArnesAlbum arnes, RegistrarProductoViewState state})> _montarFormulari
             key: UniqueKey(),
             producto: producto,
             integrado: true,
-            onGuardado: () {},
+            onGuardado: onGuardado ?? () {},
             onCancelar: onCancelar,
             mostrarInterfazAlbumExperimental: mostrarInterfazAlbumExperimental,
             cargarCategorias: () async => <Categoria>[
               Categoria(id: 'cat-1', nombre: 'Pulseras', orden: 1),
             ],
-            guardarProducto: (p) async => arnes.guardados.add(p),
+            guardarProducto: (p) async {
+              if (onGuardarProducto != null) {
+                await onGuardarProducto(p);
+              }
+              arnes.guardados.add(p);
+            },
             seleccionarImagenPrincipal: ({maxWidth, maxHeight, imageQuality}) {
               arnes.llamadasPickSingle++;
               arnes.ultimoPickSingle = (
@@ -144,18 +155,20 @@ Future<({_ArnesAlbum arnes, RegistrarProductoViewState state})> _montarFormulari
                   return onPickMulti?.call() ??
                       Future<List<XFile>>.value(const <XFile>[]);
                 },
-            subirImagenPrincipal:
-                (bytes, {required extension, required contentType}) async {
-                  arnes.subidasPrincipal.add((
-                    extension: extension,
-                    contentType: contentType,
-                    bytesLength: bytes.lengthInBytes,
-                  ));
-                  return 'https://ejemplo.com/nueva-principal.$extension';
-                },
+            subirImagenPrincipal: usarSubirImagenPrincipalLegacy
+                ? (bytes, {required extension, required contentType}) async {
+                    arnes.subidasPrincipal.add((
+                      extension: extension,
+                      contentType: contentType,
+                      bytesLength: bytes.lengthInBytes,
+                    ));
+                    return 'https://ejemplo.com/nueva-principal.$extension';
+                  }
+                : null,
             subirBytesStorageConRuta: onSubirBytesStorageConRuta,
             obtenerUrlStoragePorRuta: onObtenerUrlStoragePorRuta,
             eliminarRutaStorage: onEliminarRutaStorage,
+            obtenerProductoServidor: onObtenerProductoServidor,
           ),
         ),
       ),
@@ -986,10 +999,10 @@ void main() {
     );
 
     testWidgets(
-      'bloquea guardado con cambios pendientes en el álbum, permite cancelar y guarda normalmente sin cambios',
+      'permite guardar sin cambios en el álbum y cancelar sin modificar el producto',
       (tester) async {
         var cancelado = false;
-        final ctxSinCambios = await _montarFormulario(
+        final ctx = await _montarFormulario(
           tester,
           producto: _productoBase(
             imagenesAdicionales: const ['https://ejemplo.com/1.jpg'],
@@ -998,31 +1011,12 @@ void main() {
           onCancelar: () => cancelado = true,
         );
 
-        // Sin cambios en el álbum, el guardado funciona normalmente.
-        expect(
-          find.byKey(const ValueKey('aviso-guardado-album-pendiente')),
-          findsNothing,
-        );
         await tester.tap(find.text('Actualizar producto'));
         await tester.pumpAndSettle();
-        expect(ctxSinCambios.arnes.guardados, hasLength(1));
-
-        // Con una fotografía retirada, se bloquea botón y método guardar().
-        await tester.tap(find.byKey(const ValueKey('btn-retirar-existente-0')));
-        await tester.pump();
-
-        expect(
-          find.byKey(const ValueKey('aviso-guardado-album-pendiente')),
-          findsOneWidget,
-        );
-        final botonGuardar = tester.widget<ElevatedButton>(
-          find.widgetWithText(ElevatedButton, 'Actualizar producto'),
-        );
-        expect(botonGuardar.onPressed, isNull);
-
-        await ctxSinCambios.state.guardar();
-        await tester.pump();
-        expect(ctxSinCambios.arnes.guardados, hasLength(1));
+        expect(ctx.arnes.guardados, hasLength(1));
+        expect(ctx.arnes.guardados.single.imagenesAdicionales, const [
+          'https://ejemplo.com/1.jpg',
+        ]);
 
         // Cancelar sigue funcionando sin modificar el producto.
         await tester.tap(find.text('Cancelar'));
@@ -1830,6 +1824,799 @@ void main() {
             );
             expect(() => intento.iniciarEscritura(), throwsStateError);
           });
+        },
+      );
+    },
+  );
+
+  group(
+    'RegistrarProductoView - Etapa 2D.3 persistencia segura del álbum',
+    () {
+      testWidgets(
+        'registra producto nuevo con imagen principal y fotografías adicionales en una sola escritura',
+        (tester) async {
+          final rutasSubidas = <String>[];
+          final rutasEliminadas = <String>[];
+          var llamadasOnGuardado = 0;
+
+          final ctx = await _montarFormulario(
+            tester,
+            mostrarInterfazAlbumExperimental: true,
+            usarSubirImagenPrincipalLegacy: false,
+            onGuardado: () => llamadasOnGuardado++,
+            onPickSingle: () async =>
+                _xFileDeBytes(_pngValido, name: 'principal.png'),
+            onPickMulti: () async => <XFile>[
+              _xFileDeBytes(_jpegValido, name: 'azul.jpg'),
+              _xFileDeBytes(_webpValido, name: 'rojo.webp'),
+            ],
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {
+              rutasSubidas.add(ruta);
+            },
+            onObtenerUrlStoragePorRuta: (ruta) async =>
+                'https://storage.test/$ruta',
+            onEliminarRutaStorage: (ruta) async => rutasEliminadas.add(ruta),
+          );
+
+          ctx.state.nombreCtrl.text = 'Pulsera Nueva';
+          ctx.state.descripcionCtrl.text = 'Varios colores';
+          ctx.state.precioCtrl.text = '350.50';
+
+          await tester.runAsync(() => ctx.state.seleccionarImagen());
+          await tester.runAsync(
+            () => ctx.state.seleccionarImagenesAdicionales(),
+          );
+          await tester.pump();
+
+          await tester.runAsync(() => ctx.state.guardar());
+          await tester.pumpAndSettle();
+
+          expect(rutasSubidas, hasLength(3));
+          expect(rutasSubidas[0], endsWith('.png'));
+          expect(rutasSubidas[1], endsWith('.jpg'));
+          expect(rutasSubidas[2], endsWith('.webp'));
+          expect(rutasEliminadas, isEmpty);
+          expect(ctx.arnes.guardados, hasLength(1));
+          expect(llamadasOnGuardado, 1);
+
+          final guardado = ctx.arnes.guardados.single;
+          expect(guardado.id, ctx.state.idProductoOperacion);
+          expect(guardado.nombre, 'Pulsera Nueva');
+          expect(guardado.precio, 350.50);
+          expect(guardado.imageUrl, 'https://storage.test/${rutasSubidas[0]}');
+          expect(guardado.imagenesAdicionales, [
+            'https://storage.test/${rutasSubidas[1]}',
+            'https://storage.test/${rutasSubidas[2]}',
+          ]);
+        },
+      );
+
+      testWidgets(
+        'registra producto nuevo sin fotografías adicionales y edita sin modificar fotos con 0 subidas',
+        (tester) async {
+          final rutasSubidas = <String>[];
+          final ctxNuevo = await _montarFormulario(
+            tester,
+            mostrarInterfazAlbumExperimental: true,
+            usarSubirImagenPrincipalLegacy: false,
+            onPickSingle: () async =>
+                _xFileDeBytes(_jpegValido, name: 'unica.jpg'),
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {
+              rutasSubidas.add(ruta);
+            },
+            onObtenerUrlStoragePorRuta: (ruta) async =>
+                'https://storage.test/$ruta',
+          );
+
+          ctxNuevo.state.nombreCtrl.text = 'Collar Simple';
+          ctxNuevo.state.descripcionCtrl.text = 'Solo una foto';
+          ctxNuevo.state.precioCtrl.text = '180';
+
+          await tester.runAsync(() => ctxNuevo.state.seleccionarImagen());
+          await tester.runAsync(() => ctxNuevo.state.guardar());
+          await tester.pumpAndSettle();
+
+          expect(rutasSubidas, hasLength(1));
+          expect(ctxNuevo.arnes.guardados.single.imagenesAdicionales, isEmpty);
+
+          // Edición sin tocar fotografías: 0 subidas a Storage.
+          rutasSubidas.clear();
+          final ctxEdicion = await _montarFormulario(
+            tester,
+            producto: _productoBase(
+              imagenesAdicionales: const ['https://ejemplo.com/c1.jpg'],
+            ),
+            mostrarInterfazAlbumExperimental: true,
+            usarSubirImagenPrincipalLegacy: false,
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {
+              rutasSubidas.add(ruta);
+            },
+          );
+
+          ctxEdicion.state.nombreCtrl.text = 'Pulsera Actualizada';
+          await tester.runAsync(() => ctxEdicion.state.guardar());
+          await tester.pumpAndSettle();
+
+          expect(rutasSubidas, isEmpty);
+          final g = ctxEdicion.arnes.guardados.single;
+          expect(g.id, 'prod-album-1');
+          expect(g.nombre, 'Pulsera Actualizada');
+          expect(g.imageUrl, 'https://ejemplo.com/principal.jpg');
+          expect(g.imagenesAdicionales, const ['https://ejemplo.com/c1.jpg']);
+          expect(g.categoriaIds, const ['cat-1']);
+        },
+      );
+
+      testWidgets(
+        'edición combinada: reemplaza principal, retira existente y agrega nuevas conservando orden sin borrar fotos anteriores en Storage',
+        (tester) async {
+          final rutasSubidas = <String>[];
+          final rutasEliminadas = <String>[];
+
+          final ctx = await _montarFormulario(
+            tester,
+            producto: _productoBase(
+              imagenesAdicionales: const [
+                'https://ejemplo.com/ex1.jpg',
+                'https://ejemplo.com/ex2.jpg',
+              ],
+            ),
+            mostrarInterfazAlbumExperimental: true,
+            usarSubirImagenPrincipalLegacy: false,
+            onPickSingle: () async =>
+                _xFileDeBytes(_webpValido, name: 'principal-nueva.webp'),
+            onPickMulti: () async => <XFile>[
+              _xFileDeBytes(_pngValido, name: 'nueva1.png'),
+              _xFileDeBytes(_jpegValido, name: 'nueva2.jpg'),
+            ],
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {
+              rutasSubidas.add(ruta);
+            },
+            onObtenerUrlStoragePorRuta: (ruta) async =>
+                'https://storage.test/$ruta',
+            onEliminarRutaStorage: (ruta) async => rutasEliminadas.add(ruta),
+          );
+
+          await tester.runAsync(() => ctx.state.seleccionarImagen());
+          ctx.state.retirarImagenExistente('https://ejemplo.com/ex1.jpg');
+          await tester.runAsync(
+            () => ctx.state.seleccionarImagenesAdicionales(),
+          );
+          await tester.pump();
+
+          await tester.runAsync(() => ctx.state.guardar());
+          await tester.pumpAndSettle();
+
+          expect(rutasSubidas, hasLength(3));
+          // Nunca elimina la principal anterior ni la existente retirada.
+          expect(rutasEliminadas, isEmpty);
+          final g = ctx.arnes.guardados.single;
+          expect(g.imageUrl, 'https://storage.test/${rutasSubidas[0]}');
+          expect(g.imagenesAdicionales, [
+            'https://ejemplo.com/ex2.jpg',
+            'https://storage.test/${rutasSubidas[1]}',
+            'https://storage.test/${rutasSubidas[2]}',
+          ]);
+        },
+      );
+
+      testWidgets(
+        'fallos en subida principal, adicional o getDownloadURL limpian solo rutas nuevas, no escriben en Firestore y conservan el borrador para reintento',
+        (tester) async {
+          final rutasSubidas = <String>[];
+          final rutasEliminadas = <String>[];
+          var fallarEnIndicePut = 2; // Falla en la 2da foto (1ra adicional)
+          var fallarGetUrlEnIndice = -1;
+          var contadorPut = 0;
+
+          final ctx = await _montarFormulario(
+            tester,
+            producto: _productoBase(
+              imagenesAdicionales: const ['https://ejemplo.com/ex1.jpg'],
+            ),
+            mostrarInterfazAlbumExperimental: true,
+            usarSubirImagenPrincipalLegacy: false,
+            onPickSingle: () async =>
+                _xFileDeBytes(_pngValido, name: 'principal.png'),
+            onPickMulti: () async => <XFile>[
+              _xFileDeBytes(_jpegValido, name: 'add1.jpg'),
+              _xFileDeBytes(_webpValido, name: 'add2.webp'),
+            ],
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {
+              contadorPut++;
+              rutasSubidas.add(ruta);
+              if (contadorPut == fallarEnIndicePut) {
+                throw Exception('fallo putData #$contadorPut');
+              }
+            },
+            onObtenerUrlStoragePorRuta: (ruta) async {
+              if (contadorPut == fallarGetUrlEnIndice) {
+                throw Exception('fallo getDownloadURL');
+              }
+              return 'https://storage.test/$ruta';
+            },
+            onEliminarRutaStorage: (ruta) async => rutasEliminadas.add(ruta),
+          );
+
+          await tester.runAsync(() => ctx.state.seleccionarImagen());
+          await tester.runAsync(
+            () => ctx.state.seleccionarImagenesAdicionales(),
+          );
+          await tester.pump();
+
+          // 1. Falla en la 1ra adicional -> limpia rutas 1 y 2, 0 escrituras en Firestore.
+          await tester.runAsync(() => ctx.state.guardar());
+          await tester.pump();
+
+          expect(ctx.arnes.guardados, isEmpty);
+          expect(rutasEliminadas, equals(rutasSubidas));
+          expect(ctx.state.imagenBytes, isNotNull);
+          expect(ctx.state.imagenesNuevasAlbum, hasLength(2));
+          expect(ctx.state.escrituraInciertaActiva, isFalse);
+
+          // 2. Falla en getDownloadURL de la principal -> limpia ruta nueva y conserva borrador.
+          rutasSubidas.clear();
+          rutasEliminadas.clear();
+          contadorPut = 0;
+          fallarEnIndicePut = -1;
+          fallarGetUrlEnIndice = 1;
+
+          await tester.runAsync(() => ctx.state.guardar());
+          await tester.pump();
+
+          expect(ctx.arnes.guardados, isEmpty);
+          expect(rutasEliminadas, equals(rutasSubidas));
+          expect(rutasEliminadas, hasLength(1));
+
+          // 3. Reintento exitoso con el mismo borrador e ID estable.
+          rutasSubidas.clear();
+          rutasEliminadas.clear();
+          contadorPut = 0;
+          fallarGetUrlEnIndice = -1;
+
+          await tester.runAsync(() => ctx.state.guardar());
+          await tester.pumpAndSettle();
+
+          expect(rutasEliminadas, isEmpty);
+          expect(ctx.arnes.guardados, hasLength(1));
+          expect(ctx.arnes.guardados.single.id, 'prod-album-1');
+          expect(ctx.arnes.guardados.single.imagenesAdicionales, hasLength(3));
+        },
+      );
+
+      testWidgets(
+        'escritura ambigua: confirma solo cuando el servidor devuelve el documento completo y confiable',
+        (tester) async {
+          final rutasEliminadas = <String>[];
+          var llamadasOnGuardado = 0;
+          Producto? ultimoIntentado;
+
+          final ctx = await _montarFormulario(
+            tester,
+            producto: _productoBase(
+              imagenesAdicionales: const ['https://ejemplo.com/ex1.jpg'],
+            ),
+            mostrarInterfazAlbumExperimental: true,
+            usarSubirImagenPrincipalLegacy: false,
+            onGuardado: () => llamadasOnGuardado++,
+            onPickMulti: () async => <XFile>[
+              _xFileDeBytes(_pngValido, name: 'nueva.png'),
+            ],
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {},
+            onObtenerUrlStoragePorRuta: (ruta) async =>
+                'https://storage.test/$ruta',
+            onEliminarRutaStorage: (ruta) async => rutasEliminadas.add(ruta),
+            onGuardarProducto: (p) async {
+              ultimoIntentado = p;
+              throw Exception('timeout de red tras enviar escritura');
+            },
+            onObtenerProductoServidor: (id) async => LecturaProductoServidor(
+              producto: ultimoIntentado,
+              existe: true,
+              tieneEscriturasPendientes: false,
+              provieneDeCache: false,
+            ),
+          );
+
+          await tester.runAsync(
+            () => ctx.state.seleccionarImagenesAdicionales(),
+          );
+          await tester.pump();
+
+          await tester.runAsync(() => ctx.state.guardar());
+          await tester.pumpAndSettle();
+
+          expect(llamadasOnGuardado, 1);
+          expect(rutasEliminadas, isEmpty);
+          expect(ctx.state.escrituraInciertaActiva, isFalse);
+        },
+      );
+
+      testWidgets(
+        'escritura ambigua sin confirmación completa (parcial, caché, inexistente o error servidor) conserva archivos y bloquea reintentos',
+        (tester) async {
+          final escenarios =
+              <({
+                String nombre,
+                Future<LecturaProductoServidor> Function(
+                  String id,
+                  Producto intentado,
+                )
+                lectura,
+              })>[
+                (
+                  nombre: 'coincidencia parcial de URLs pero otro nombre',
+                  lectura: (id, intentado) async => LecturaProductoServidor(
+                    producto: Producto(
+                      id: intentado.id,
+                      nombre: 'Nombre diferente',
+                      descripcion: intentado.descripcion,
+                      precio: intentado.precio,
+                      imageUrl: intentado.imageUrl,
+                      imagenesAdicionales: intentado.imagenesAdicionales,
+                      visibleCatalogo: intentado.visibleCatalogo,
+                      categoriaIds: intentado.categoriaIds,
+                    ),
+                    existe: true,
+                  ),
+                ),
+                (
+                  nombre: 'datos con escrituras locales pendientes',
+                  lectura: (id, intentado) async => LecturaProductoServidor(
+                    producto: intentado,
+                    existe: true,
+                    tieneEscriturasPendientes: true,
+                  ),
+                ),
+                (
+                  nombre: 'documento inexistente en servidor',
+                  lectura: (id, intentado) async => const LecturaProductoServidor(
+                    producto: null,
+                    existe: false,
+                  ),
+                ),
+                (
+                  nombre: 'fallo de lectura desde servidor',
+                  lectura: (id, intentado) async =>
+                      throw Exception('sin conexión al servidor'),
+                ),
+              ];
+
+          for (final escenario in escenarios) {
+            final rutasEliminadas = <String>[];
+            var llamadasGuardar = 0;
+            var llamadasOnGuardado = 0;
+            late Producto intentado;
+
+            final ctx = await _montarFormulario(
+              tester,
+              producto: _productoBase(),
+              mostrarInterfazAlbumExperimental: true,
+              usarSubirImagenPrincipalLegacy: false,
+              onGuardado: () => llamadasOnGuardado++,
+              onPickMulti: () async => <XFile>[
+                _xFileDeBytes(_pngValido, name: 'nueva.png'),
+              ],
+              onSubirBytesStorageConRuta: ({
+                required ruta,
+                required bytes,
+                required contentType,
+              }) async {},
+              onObtenerUrlStoragePorRuta: (ruta) async =>
+                  'https://storage.test/$ruta',
+              onEliminarRutaStorage: (ruta) async => rutasEliminadas.add(ruta),
+              onGuardarProducto: (p) async {
+                llamadasGuardar++;
+                intentado = p;
+                throw Exception('error ambiguo');
+              },
+              onObtenerProductoServidor: (id) =>
+                  escenario.lectura(id, intentado),
+            );
+
+            await tester.runAsync(
+              () => ctx.state.seleccionarImagenesAdicionales(),
+            );
+            await tester.pump();
+
+            await tester.runAsync(() => ctx.state.guardar());
+            await tester.pump();
+
+            expect(
+              llamadasOnGuardado,
+              0,
+              reason: 'No debe confirmar en: ${escenario.nombre}',
+            );
+            expect(
+              rutasEliminadas,
+              isEmpty,
+              reason: 'Nunca debe borrar archivos en: ${escenario.nombre}',
+            );
+            expect(
+              ctx.state.escrituraInciertaActiva,
+              isTrue,
+              reason: 'Debe activar bloqueo por incertidumbre en: ${escenario.nombre}',
+            );
+            expect(
+              find.byKey(const ValueKey('aviso-escritura-incierta')),
+              findsOneWidget,
+            );
+
+            // Intento de reintento bloqueado mientras exista incertidumbre.
+            await tester.runAsync(() => ctx.state.guardar());
+            await tester.pump();
+            expect(llamadasGuardar, 1);
+          }
+        },
+      );
+
+      testWidgets(
+        'previene doble guardado simultáneo y ejecuta limpieza compensatoria aunque el formulario se desmonte',
+        (tester) async {
+          final completerSubida = Completer<void>.sync();
+          final rutasSubidas = <String>[];
+          final rutasEliminadas = <String>[];
+          var fallarAlCompletar = false;
+
+          final ctx = await _montarFormulario(
+            tester,
+            producto: _productoBase(),
+            mostrarInterfazAlbumExperimental: true,
+            usarSubirImagenPrincipalLegacy: false,
+            onPickMulti: () async => <XFile>[
+              _xFileDeBytes(_pngValido, name: 'nueva.png'),
+            ],
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {
+              rutasSubidas.add(ruta);
+              await completerSubida.future;
+              if (fallarAlCompletar) {
+                throw Exception('fallo tras desmontar');
+              }
+            },
+            onObtenerUrlStoragePorRuta: (ruta) async =>
+                'https://storage.test/$ruta',
+            onEliminarRutaStorage: (ruta) async => rutasEliminadas.add(ruta),
+          );
+
+          await tester.runAsync(
+            () => ctx.state.seleccionarImagenesAdicionales(),
+          );
+          await tester.pump();
+
+          late Future<void> primerGuardado;
+          await tester.runAsync(() async {
+            primerGuardado = ctx.state.guardar();
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+
+            // Segundo guardado simultáneo: ignorado.
+            await ctx.state.guardar();
+            expect(rutasSubidas, hasLength(1));
+          });
+
+          // Desmontar el formulario mientras la subida sigue en curso.
+          await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+
+          fallarAlCompletar = true;
+          await tester.runAsync(() async {
+            completerSubida.complete();
+            await primerGuardado;
+          });
+
+          // La limpieza compensatoria se completó sin depender de mounted y sin lanzar setState after dispose.
+          expect(rutasEliminadas, equals(rutasSubidas));
+          expect(tester.takeException(), isNull);
+        },
+      );
+    },
+  );
+
+  group(
+    'RegistrarProductoView - Etapa 2D.3.1 separación de excepciones post-confirmación',
+    () {
+      testWidgets(
+        'escritura exitosa seguida de excepción en onGuardado: no consulta servidor, no elimina archivos, no duplica guardado e informa al usuario',
+        (tester) async {
+          final rutasEliminadas = <String>[];
+          var llamadasOnGuardado = 0;
+          var llamadasServidor = 0;
+
+          final ctx = await _montarFormulario(
+            tester,
+            producto: _productoBase(),
+            mostrarInterfazAlbumExperimental: true,
+            usarSubirImagenPrincipalLegacy: false,
+            onGuardado: () {
+              llamadasOnGuardado++;
+              throw Exception('error en actualización de pantalla');
+            },
+            onPickMulti: () async => <XFile>[
+              _xFileDeBytes(_pngValido, name: 'nueva.png'),
+            ],
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {},
+            onObtenerUrlStoragePorRuta: (ruta) async =>
+                'https://storage.test/$ruta',
+            onEliminarRutaStorage: (ruta) async => rutasEliminadas.add(ruta),
+            onObtenerProductoServidor: (id) async {
+              llamadasServidor++;
+              return const LecturaProductoServidor(producto: null, existe: false);
+            },
+          );
+
+          await tester.runAsync(
+            () => ctx.state.seleccionarImagenesAdicionales(),
+          );
+          await tester.pump();
+
+          await tester.runAsync(() => ctx.state.guardar());
+          await tester.pump();
+
+          expect(ctx.arnes.guardados, hasLength(1));
+          expect(llamadasOnGuardado, 1);
+          expect(llamadasServidor, 0);
+          expect(rutasEliminadas, isEmpty);
+          expect(ctx.state.escrituraInciertaActiva, isFalse);
+          expect(ctx.state.guardadoConfirmado, isTrue);
+          expect(
+            find.textContaining('no se pudo actualizar la pantalla'),
+            findsOneWidget,
+          );
+
+          // Intentar guardar de nuevo no debe repetir escritura ni callback.
+          await tester.runAsync(() => ctx.state.guardar());
+          await tester.pump();
+          expect(ctx.arnes.guardados, hasLength(1));
+          expect(llamadasOnGuardado, 1);
+          expect(llamadasServidor, 0);
+        },
+      );
+
+      testWidgets(
+        'escritura ambigua confirmada desde servidor seguida de excepción en onGuardado: una sola ejecución del callback y sin duplicar guardado',
+        (tester) async {
+          final rutasEliminadas = <String>[];
+          var llamadasOnGuardado = 0;
+          var llamadasServidor = 0;
+          var llamadasGuardar = 0;
+          Producto? ultimoIntentado;
+
+          final ctx = await _montarFormulario(
+            tester,
+            producto: _productoBase(),
+            mostrarInterfazAlbumExperimental: true,
+            usarSubirImagenPrincipalLegacy: false,
+            onGuardado: () {
+              llamadasOnGuardado++;
+              throw Exception('fallo UI post-confirmación');
+            },
+            onPickMulti: () async => <XFile>[
+              _xFileDeBytes(_webpValido, name: 'nueva.webp'),
+            ],
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {},
+            onObtenerUrlStoragePorRuta: (ruta) async =>
+                'https://storage.test/$ruta',
+            onEliminarRutaStorage: (ruta) async => rutasEliminadas.add(ruta),
+            onGuardarProducto: (p) async {
+              llamadasGuardar++;
+              ultimoIntentado = p;
+              throw Exception('error de red ambiguo');
+            },
+            onObtenerProductoServidor: (id) async {
+              llamadasServidor++;
+              return LecturaProductoServidor(
+                producto: ultimoIntentado,
+                existe: true,
+                tieneEscriturasPendientes: false,
+                provieneDeCache: false,
+              );
+            },
+          );
+
+          await tester.runAsync(
+            () => ctx.state.seleccionarImagenesAdicionales(),
+          );
+          await tester.pump();
+
+          await tester.runAsync(() => ctx.state.guardar());
+          await tester.pump();
+
+          expect(llamadasGuardar, 1);
+          expect(llamadasServidor, 1);
+          expect(llamadasOnGuardado, 1);
+          expect(rutasEliminadas, isEmpty);
+          expect(ctx.state.escrituraInciertaActiva, isFalse);
+          expect(ctx.state.guardadoConfirmado, isTrue);
+
+          // Un segundo intento queda bloqueado.
+          await tester.runAsync(() => ctx.state.guardar());
+          await tester.pump();
+          expect(llamadasGuardar, 1);
+          expect(llamadasOnGuardado, 1);
+        },
+      );
+
+      testWidgets(
+        'lectura proveniente exclusivamente de caché no confirma escritura ambigua',
+        (tester) async {
+          final rutasEliminadas = <String>[];
+          var llamadasOnGuardado = 0;
+          Producto? ultimoIntentado;
+
+          final ctx = await _montarFormulario(
+            tester,
+            producto: _productoBase(),
+            mostrarInterfazAlbumExperimental: true,
+            usarSubirImagenPrincipalLegacy: false,
+            onGuardado: () => llamadasOnGuardado++,
+            onPickMulti: () async => <XFile>[
+              _xFileDeBytes(_pngValido, name: 'nueva.png'),
+            ],
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {},
+            onObtenerUrlStoragePorRuta: (ruta) async =>
+                'https://storage.test/$ruta',
+            onEliminarRutaStorage: (ruta) async => rutasEliminadas.add(ruta),
+            onGuardarProducto: (p) async {
+              ultimoIntentado = p;
+              throw Exception('error de conexión');
+            },
+            onObtenerProductoServidor: (id) async => LecturaProductoServidor(
+              producto: ultimoIntentado,
+              existe: true,
+              tieneEscriturasPendientes: false,
+              provieneDeCache: true,
+            ),
+          );
+
+          await tester.runAsync(
+            () => ctx.state.seleccionarImagenesAdicionales(),
+          );
+          await tester.pump();
+
+          await tester.runAsync(() => ctx.state.guardar());
+          await tester.pump();
+
+          expect(llamadasOnGuardado, 0);
+          expect(rutasEliminadas, isEmpty);
+          expect(ctx.state.guardadoConfirmado, isFalse);
+          expect(ctx.state.escrituraInciertaActiva, isTrue);
+        },
+      );
+
+      testWidgets(
+        'fallo de putData durante la subida principal limpia su ruta nueva, no escribe en Firestore y conserva el borrador',
+        (tester) async {
+          final rutasSubidas = <String>[];
+          final rutasEliminadas = <String>[];
+
+          final ctx = await _montarFormulario(
+            tester,
+            producto: _productoBase(),
+            mostrarInterfazAlbumExperimental: true,
+            usarSubirImagenPrincipalLegacy: false,
+            onPickSingle: () async =>
+                _xFileDeBytes(_pngValido, name: 'principal.png'),
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {
+              rutasSubidas.add(ruta);
+              throw Exception('fallo putData principal');
+            },
+            onEliminarRutaStorage: (ruta) async => rutasEliminadas.add(ruta),
+          );
+
+          await tester.runAsync(() => ctx.state.seleccionarImagen());
+          await tester.pump();
+
+          await tester.runAsync(() => ctx.state.guardar());
+          await tester.pump();
+
+          expect(rutasSubidas, hasLength(1));
+          expect(rutasEliminadas, equals(rutasSubidas));
+          expect(ctx.arnes.guardados, isEmpty);
+          expect(ctx.state.imagenBytes, equals(_pngValido));
+          expect(ctx.state.guardadoConfirmado, isFalse);
+          expect(ctx.state.escrituraInciertaActiva, isFalse);
+        },
+      );
+
+      testWidgets(
+        'escritura pendiente con Completer bloquea otro guardado y no elimina fotografías',
+        (tester) async {
+          final completerEscritura = Completer<void>.sync();
+          final rutasEliminadas = <String>[];
+          var llamadasGuardar = 0;
+          var llamadasOnGuardado = 0;
+
+          final ctx = await _montarFormulario(
+            tester,
+            producto: _productoBase(),
+            mostrarInterfazAlbumExperimental: true,
+            usarSubirImagenPrincipalLegacy: false,
+            onGuardado: () => llamadasOnGuardado++,
+            onPickMulti: () async => <XFile>[
+              _xFileDeBytes(_jpegValido, name: 'color.jpg'),
+            ],
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {},
+            onObtenerUrlStoragePorRuta: (ruta) async =>
+                'https://storage.test/$ruta',
+            onEliminarRutaStorage: (ruta) async => rutasEliminadas.add(ruta),
+            onGuardarProducto: (p) async {
+              llamadasGuardar++;
+              await completerEscritura.future;
+            },
+          );
+
+          await tester.runAsync(
+            () => ctx.state.seleccionarImagenesAdicionales(),
+          );
+          await tester.pump();
+
+          await tester.runAsync(() async {
+            final guardadoEnCurso = ctx.state.guardar();
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+
+            expect(llamadasGuardar, 1);
+            expect(rutasEliminadas, isEmpty);
+
+            // Intento de segundo guardado mientras la escritura está pendiente.
+            await ctx.state.guardar();
+            expect(llamadasGuardar, 1);
+            expect(rutasEliminadas, isEmpty);
+
+            completerEscritura.complete();
+            await guardadoEnCurso;
+          });
+          await tester.pump();
+
+          expect(llamadasGuardar, 1);
+          expect(llamadasOnGuardado, 1);
+          expect(rutasEliminadas, isEmpty);
+          expect(ctx.state.guardadoConfirmado, isTrue);
         },
       );
     },

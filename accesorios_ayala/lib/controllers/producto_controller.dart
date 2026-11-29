@@ -4,6 +4,28 @@ import 'package:flutter/foundation.dart';
 
 import '../models/producto.dart';
 
+/// Resultado de una lectura directa al servidor en Firestore para verificar
+/// el estado real de un producto sin confiar en caché ni escrituras pendientes.
+class LecturaProductoServidor {
+  final Producto? producto;
+  final bool existe;
+  final bool tieneEscriturasPendientes;
+  final bool provieneDeCache;
+
+  const LecturaProductoServidor({
+    required this.producto,
+    required this.existe,
+    this.tieneEscriturasPendientes = false,
+    this.provieneDeCache = false,
+  });
+
+  bool get esConfirmacionConfiable =>
+      existe &&
+      producto != null &&
+      !tieneEscriturasPendientes &&
+      !provieneDeCache;
+}
+
 class ProductoController {
   static final _firestore = FirebaseFirestore.instance;
   static final _storage = FirebaseStorage.instance;
@@ -15,6 +37,42 @@ class ProductoController {
         .collection(collection)
         .doc(producto.id)
         .set(producto.toMap());
+  }
+
+  /// Lee el documento de un producto directamente desde el servidor
+  /// (`Source.server`). Propaga cualquier error de lectura sin convertirlo en
+  /// documento inexistente.
+  static Future<LecturaProductoServidor> obtenerProductoServidor(
+    String id, {
+    FirebaseFirestore? firestore,
+  }) async {
+    final idLimpio = id.trim();
+    if (idLimpio.isEmpty) {
+      throw ArgumentError.value(
+        id,
+        'id',
+        'El identificador del producto no puede estar vacío.',
+      );
+    }
+
+    final db = firestore ?? _firestore;
+    final snapshot = await db
+        .collection(collection)
+        .doc(idLimpio)
+        .get(const GetOptions(source: Source.server));
+
+    final data = snapshot.data();
+    final existe = snapshot.exists && data != null;
+    final producto = existe
+        ? Producto.fromMap({'id': snapshot.id, ...data})
+        : null;
+
+    return LecturaProductoServidor(
+      producto: producto,
+      existe: existe,
+      tieneEscriturasPendientes: snapshot.metadata.hasPendingWrites,
+      provieneDeCache: snapshot.metadata.isFromCache,
+    );
   }
 
   static Future<List<Producto>> cargarProductos() async {
