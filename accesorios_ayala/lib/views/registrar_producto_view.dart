@@ -215,6 +215,8 @@ class _RegistrarProductoViewState extends State<RegistrarProductoView> {
         descripcion: descripcion,
         precio: precio,
         imageUrl: imageUrlFinal,
+        imagenesAdicionales:
+            widget.producto?.imagenesAdicionales ?? const <String>[],
         visibleCatalogo: widget.producto?.visibleCatalogo ?? true,
         categoriaIds: _categoriasSeleccionadas.toList(),
       );

@@ -95,6 +95,7 @@ void main() {
         'descripcion': 'Acero con grabado láser',
         'precio': 290.5,
         'imageUrl': 'https://ejemplo.com/placa.jpg',
+        'imagenesAdicionales': <String>[],
         'visibleCatalogo': false,
         'categoriaIds': <String>[],
       });
@@ -183,6 +184,7 @@ void main() {
         'descripcion': 'Plata',
         'precio': 410.0,
         'imageUrl': 'https://ejemplo.com/collar.jpg',
+        'imagenesAdicionales': <String>[],
         'visibleCatalogo': false,
         'categoriaIds': ['idCollares', 'idMama'],
       });
@@ -217,6 +219,241 @@ void main() {
       final map = producto.toMap();
       (map['categoriaIds'] as List).add('idY');
       expect(producto.categoriaIds, ['idA', 'idB']);
+    });
+  });
+
+  group('Producto.imagenesAdicionales y todasLasImagenes', () {
+    Map<String, dynamic> base([Map<String, dynamic> extra = const {}]) => {
+      'id': 'prod-album',
+      'nombre': 'Pulsera Trenzada',
+      'descripcion': 'Disponible en varios colores',
+      'precio': 185.0,
+      'imageUrl': 'https://ejemplo.com/pulsera-negra.jpg',
+      'visibleCatalogo': true,
+      'categoriaIds': ['idPulseras'],
+      ...extra,
+    };
+
+    test('compatibilidad con producto antiguo sin campo imagenesAdicionales', () {
+      final producto = Producto.fromMap(base());
+
+      expect(producto.imageUrl, 'https://ejemplo.com/pulsera-negra.jpg');
+      expect(producto.imagenesAdicionales, isEmpty);
+      expect(producto.todasLasImagenes, [
+        'https://ejemplo.com/pulsera-negra.jpg',
+      ]);
+      expect(producto.nombre, 'Pulsera Trenzada');
+      expect(producto.precio, 185.0);
+      expect(producto.categoriaIds, ['idPulseras']);
+    });
+
+    test('producto con una sola imagen principal', () {
+      final producto = Producto(
+        id: 'prod-1',
+        nombre: 'Pulsera Negra',
+        descripcion: 'Clásica',
+        precio: 150.0,
+        imageUrl: 'https://ejemplo.com/negra.jpg',
+      );
+
+      expect(producto.imagenesAdicionales, isEmpty);
+      expect(producto.todasLasImagenes, ['https://ejemplo.com/negra.jpg']);
+    });
+
+    test('producto con múltiples imágenes conserva el orden correcto', () {
+      final producto = Producto.fromMap(
+        base({
+          'imagenesAdicionales': [
+            'https://ejemplo.com/pulsera-azul.jpg',
+            'https://ejemplo.com/pulsera-roja.jpg',
+            'https://ejemplo.com/pulsera-blanca.jpg',
+          ],
+        }),
+      );
+
+      expect(producto.imagenesAdicionales, [
+        'https://ejemplo.com/pulsera-azul.jpg',
+        'https://ejemplo.com/pulsera-roja.jpg',
+        'https://ejemplo.com/pulsera-blanca.jpg',
+      ]);
+      expect(producto.todasLasImagenes, [
+        'https://ejemplo.com/pulsera-negra.jpg',
+        'https://ejemplo.com/pulsera-azul.jpg',
+        'https://ejemplo.com/pulsera-roja.jpg',
+        'https://ejemplo.com/pulsera-blanca.jpg',
+      ]);
+    });
+
+    test('producto sin imágenes devuelve listas vacías', () {
+      for (final principal in [null, '', '   ']) {
+        final producto = Producto.fromMap(
+          base({'imageUrl': principal, 'imagenesAdicionales': []}),
+        );
+
+        expect(producto.imagenesAdicionales, isEmpty);
+        expect(producto.todasLasImagenes, isEmpty);
+      }
+    });
+
+    test('producto sin imagen principal pero con imágenes adicionales', () {
+      for (final principal in [null, '', '   ']) {
+        final producto = Producto.fromMap(
+          base({
+            'imageUrl': principal,
+            'imagenesAdicionales': [
+              'https://ejemplo.com/pulsera-azul.jpg',
+              'https://ejemplo.com/pulsera-roja.jpg',
+            ],
+          }),
+        );
+
+        expect(producto.imagenesAdicionales, [
+          'https://ejemplo.com/pulsera-azul.jpg',
+          'https://ejemplo.com/pulsera-roja.jpg',
+        ]);
+        expect(producto.todasLasImagenes, [
+          'https://ejemplo.com/pulsera-azul.jpg',
+          'https://ejemplo.com/pulsera-roja.jpg',
+        ]);
+      }
+    });
+
+    test('campo imagenesAdicionales nulo o con tipo incorrecto produce lista vacía', () {
+      for (final valor in [
+        null,
+        'https://ejemplo.com/a.jpg',
+        123,
+        true,
+        {'url': 'https://ejemplo.com/a.jpg'},
+      ]) {
+        final producto = Producto.fromMap(
+          base({'imagenesAdicionales': valor}),
+        );
+
+        expect(producto.imagenesAdicionales, isEmpty, reason: 'valor: $valor');
+        expect(producto.todasLasImagenes, [
+          'https://ejemplo.com/pulsera-negra.jpg',
+        ]);
+      }
+    });
+
+    test('ignora elementos inválidos, recorta espacios y elimina vacíos y duplicados', () {
+      final producto = Producto.fromMap(
+        base({
+          'imageUrl': '  https://ejemplo.com/pulsera-negra.jpg  ',
+          'imagenesAdicionales': [
+            1,
+            null,
+            true,
+            '',
+            '   ',
+            ' https://ejemplo.com/pulsera-azul.jpg ',
+            'https://ejemplo.com/pulsera-negra.jpg',
+            'https://ejemplo.com/pulsera-roja.jpg',
+            '\thttps://ejemplo.com/pulsera-azul.jpg\n',
+            <String>[],
+            {},
+            'https://ejemplo.com/pulsera-blanca.jpg',
+          ],
+        }),
+      );
+
+      expect(producto.imagenesAdicionales, [
+        'https://ejemplo.com/pulsera-azul.jpg',
+        'https://ejemplo.com/pulsera-negra.jpg',
+        'https://ejemplo.com/pulsera-roja.jpg',
+        'https://ejemplo.com/pulsera-blanca.jpg',
+      ]);
+      expect(producto.todasLasImagenes, [
+        'https://ejemplo.com/pulsera-negra.jpg',
+        'https://ejemplo.com/pulsera-azul.jpg',
+        'https://ejemplo.com/pulsera-roja.jpg',
+        'https://ejemplo.com/pulsera-blanca.jpg',
+      ]);
+    });
+
+    test('serialización toMap y deserialización fromMap conservan todos los campos', () {
+      final original = Producto(
+        id: 'prod-serial',
+        nombre: 'Pulsera Acero',
+        descripcion: 'Con dije',
+        precio: 310.0,
+        imageUrl: 'https://ejemplo.com/negra.jpg',
+        imagenesAdicionales: [
+          'https://ejemplo.com/azul.jpg',
+          'https://ejemplo.com/roja.jpg',
+        ],
+        visibleCatalogo: false,
+        categoriaIds: ['idPulseras', 'idRegalos'],
+      );
+
+      final map = original.toMap();
+      expect(map, {
+        'id': 'prod-serial',
+        'nombre': 'Pulsera Acero',
+        'descripcion': 'Con dije',
+        'precio': 310.0,
+        'imageUrl': 'https://ejemplo.com/negra.jpg',
+        'imagenesAdicionales': [
+          'https://ejemplo.com/azul.jpg',
+          'https://ejemplo.com/roja.jpg',
+        ],
+        'visibleCatalogo': false,
+        'categoriaIds': ['idPulseras', 'idRegalos'],
+      });
+
+      final copia = Producto.fromMap(map);
+      expect(copia.id, original.id);
+      expect(copia.nombre, original.nombre);
+      expect(copia.descripcion, original.descripcion);
+      expect(copia.precio, original.precio);
+      expect(copia.imageUrl, original.imageUrl);
+      expect(copia.imagenesAdicionales, original.imagenesAdicionales);
+      expect(copia.todasLasImagenes, original.todasLasImagenes);
+      expect(copia.visibleCatalogo, original.visibleCatalogo);
+      expect(copia.categoriaIds, original.categoriaIds);
+    });
+
+    test('imagenesAdicionales y todasLasImagenes son inmutables', () {
+      final fuente = [
+        'https://ejemplo.com/azul.jpg',
+        'https://ejemplo.com/roja.jpg',
+      ];
+      final producto = Producto(
+        id: 'prod-inm',
+        nombre: 'Pulsera',
+        descripcion: 'Test',
+        precio: 100.0,
+        imageUrl: 'https://ejemplo.com/negra.jpg',
+        imagenesAdicionales: fuente,
+      );
+
+      fuente.add('https://ejemplo.com/verde.jpg');
+      fuente[0] = 'https://ejemplo.com/modificada.jpg';
+      expect(producto.imagenesAdicionales, [
+        'https://ejemplo.com/azul.jpg',
+        'https://ejemplo.com/roja.jpg',
+      ]);
+
+      expect(
+        () => producto.imagenesAdicionales.add('https://ejemplo.com/x.jpg'),
+        throwsUnsupportedError,
+      );
+      expect(
+        () => producto.imagenesAdicionales.clear(),
+        throwsUnsupportedError,
+      );
+      expect(
+        () => producto.todasLasImagenes.add('https://ejemplo.com/x.jpg'),
+        throwsUnsupportedError,
+      );
+
+      final map = producto.toMap();
+      (map['imagenesAdicionales'] as List).add('https://ejemplo.com/y.jpg');
+      expect(producto.imagenesAdicionales, [
+        'https://ejemplo.com/azul.jpg',
+        'https://ejemplo.com/roja.jpg',
+      ]);
     });
   });
 }
