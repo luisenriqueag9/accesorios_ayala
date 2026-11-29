@@ -86,10 +86,13 @@ class _ArnesAlbum {
 Future<({_ArnesAlbum arnes, RegistrarProductoViewState state})> _montarFormulario(
   WidgetTester tester, {
   Producto? producto,
+  bool? mostrarInterfazAlbumExperimental,
+  Size tamanoPantalla = const Size(1200, 2400),
+  VoidCallback? onCancelar,
   Future<XFile?> Function()? onPickSingle,
   Future<List<XFile>> Function()? onPickMulti,
 }) async {
-  tester.view.physicalSize = const Size(1200, 2400);
+  tester.view.physicalSize = tamanoPantalla;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -105,6 +108,8 @@ Future<({_ArnesAlbum arnes, RegistrarProductoViewState state})> _montarFormulari
             producto: producto,
             integrado: true,
             onGuardado: () {},
+            onCancelar: onCancelar,
+            mostrarInterfazAlbumExperimental: mostrarInterfazAlbumExperimental,
             cargarCategorias: () async => <Categoria>[
               Categoria(id: 'cat-1', nombre: 'Pulseras', orden: 1),
             ],
@@ -706,6 +711,349 @@ void main() {
         expect(ctx.state.imagenesNuevasAlbum, isEmpty);
         expect(ctx.state.seleccionandoImagenes, isFalse);
         expect(find.textContaining('Se rechazaron 2 fotografías'), findsOneWidget);
+      },
+    );
+  });
+
+  group('RegistrarProductoView - Etapa 2C interfaz visual del álbum', () {
+    testWidgets('oculta la sección del álbum en el funcionamiento normal', (
+      tester,
+    ) async {
+      await _montarFormulario(tester, producto: _productoBase());
+
+      expect(find.byKey(const ValueKey('seccion-album-imagenes')), findsNothing);
+      expect(find.text('Álbum de imágenes'), findsNothing);
+      expect(find.text('Agregar fotografías'), findsNothing);
+    });
+
+    testWidgets(
+      'muestra la sección del álbum, textos explicativos y contador 0 / 5 al habilitar la bandera',
+      (tester) async {
+        await _montarFormulario(
+          tester,
+          producto: _productoBase(),
+          mostrarInterfazAlbumExperimental: true,
+        );
+
+        expect(
+          find.byKey(const ValueKey('seccion-album-imagenes')),
+          findsOneWidget,
+        );
+        expect(find.text('Álbum de imágenes'), findsOneWidget);
+        expect(
+          find.text(
+            'Agrega fotografías de los diferentes colores del mismo estilo. Todas comparten el mismo precio.',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            'Máximo 5 fotografías adicionales. Formatos JPG, PNG y WebP. Hasta 5 MB por imagen.',
+          ),
+          findsOneWidget,
+        );
+        // La imagen principal no se cuenta en el contador del álbum.
+        expect(find.text('0 / 5'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'renderiza fotografías existentes, permite agregar nuevas desde el botón y actualiza el contador',
+      (tester) async {
+        final ctx = await _montarFormulario(
+          tester,
+          producto: _productoBase(
+            imagenesAdicionales: const [
+              'https://ejemplo.com/color-azul.jpg',
+              'https://ejemplo.com/color-rojo.jpg',
+            ],
+          ),
+          mostrarInterfazAlbumExperimental: true,
+          onPickMulti: () async => <XFile>[
+            _xFileDeBytes(_pngValido, name: 'verde.png'),
+            _xFileDeBytes(_webpValido, name: 'blanco.webp'),
+          ],
+        );
+
+        expect(find.text('2 / 5'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('miniatura-existente-0')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('miniatura-existente-1')),
+          findsOneWidget,
+        );
+        expect(find.text('Guardada'), findsNWidgets(2));
+        expect(find.text('Nueva'), findsNothing);
+
+        final botonAgregar = find.byKey(
+          const ValueKey('btn-agregar-fotografias-album'),
+        );
+        expect(tester.widget<OutlinedButton>(botonAgregar).onPressed, isNotNull);
+
+        await tester.runAsync(() async {
+          await tester.tap(botonAgregar);
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        });
+        await tester.pump();
+
+        expect(find.text('4 / 5'), findsOneWidget);
+        expect(find.text('Nueva'), findsNWidgets(2));
+        expect(
+          find.byKey(
+            ValueKey('miniatura-nueva-${ctx.state.imagenesNuevasAlbum[0].idLocal}'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(
+            ValueKey('miniatura-nueva-${ctx.state.imagenesNuevasAlbum[1].idLocal}'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets('deshabilita Agregar fotografías al alcanzar el máximo de 5', (
+      tester,
+    ) async {
+      await _montarFormulario(
+        tester,
+        producto: _productoBase(
+          imagenesAdicionales: const [
+            'https://ejemplo.com/1.jpg',
+            'https://ejemplo.com/2.jpg',
+            'https://ejemplo.com/3.jpg',
+            'https://ejemplo.com/4.jpg',
+            'https://ejemplo.com/5.jpg',
+          ],
+        ),
+        mostrarInterfazAlbumExperimental: true,
+      );
+
+      expect(find.text('5 / 5'), findsOneWidget);
+      final botonAgregar = tester.widget<OutlinedButton>(
+        find.byKey(const ValueKey('btn-agregar-fotografias-album')),
+      );
+      expect(botonAgregar.onPressed, isNull);
+    });
+
+    testWidgets(
+      'deshabilita botón de agregar y controles de retirada durante selección activa y muestra progreso',
+      (tester) async {
+        final completer = Completer<List<XFile>>();
+        final ctx = await _montarFormulario(
+          tester,
+          producto: _productoBase(
+            imagenesAdicionales: const ['https://ejemplo.com/1.jpg'],
+          ),
+          mostrarInterfazAlbumExperimental: true,
+          onPickMulti: () => completer.future,
+        );
+
+        final seleccion = ctx.state.seleccionarImagenesAdicionales();
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey('indicador-procesando-album')),
+          findsOneWidget,
+        );
+        final botonAgregar = tester.widget<OutlinedButton>(
+          find.byKey(const ValueKey('btn-agregar-fotografias-album')),
+        );
+        expect(botonAgregar.onPressed, isNull);
+
+        final botonRetirarExistente = tester.widget<InkWell>(
+          find.byKey(const ValueKey('btn-retirar-existente-0')),
+        );
+        expect(botonRetirarExistente.onTap, isNull);
+
+        await tester.runAsync(() async {
+          completer.complete(const <XFile>[]);
+          await seleccion;
+        });
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey('indicador-procesando-album')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'permite retirar fotografías existentes y nuevas desde sus miniaturas y actualiza contador',
+      (tester) async {
+        final ctx = await _montarFormulario(
+          tester,
+          producto: _productoBase(
+            imagenesAdicionales: const ['https://ejemplo.com/1.jpg'],
+          ),
+          mostrarInterfazAlbumExperimental: true,
+          onPickMulti: () async => <XFile>[
+            _xFileDeBytes(_pngValido, name: 'nueva.png'),
+          ],
+        );
+
+        await tester.runAsync(
+          () => ctx.state.seleccionarImagenesAdicionales(),
+        );
+        await tester.pump();
+        expect(find.text('2 / 5'), findsOneWidget);
+
+        final idNueva = ctx.state.imagenesNuevasAlbum.single.idLocal;
+        await tester.tap(find.byKey(ValueKey('btn-retirar-nueva-$idNueva')));
+        await tester.pump();
+
+        expect(find.text('1 / 5'), findsOneWidget);
+        expect(ctx.state.imagenesNuevasAlbum, isEmpty);
+
+        await tester.tap(find.byKey(const ValueKey('btn-retirar-existente-0')));
+        await tester.pump();
+
+        expect(find.text('0 / 5'), findsOneWidget);
+        expect(ctx.state.imagenesExistentesAlbum, isEmpty);
+        expect(ctx.state.imagenesRetiradasAlbum, const [
+          'https://ejemplo.com/1.jpg',
+        ]);
+        expect(ctx.arnes.guardados, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'abre vista previa ampliada para fotografías existentes y nuevas y permite cerrarla',
+      (tester) async {
+        final ctx = await _montarFormulario(
+          tester,
+          producto: _productoBase(
+            imagenesAdicionales: const ['https://ejemplo.com/1.jpg'],
+          ),
+          mostrarInterfazAlbumExperimental: true,
+          onPickMulti: () async => <XFile>[
+            _xFileDeBytes(_pngValido, name: 'nueva.png'),
+          ],
+        );
+
+        await tester.runAsync(
+          () => ctx.state.seleccionarImagenesAdicionales(),
+        );
+        await tester.pump();
+
+        // Vista previa de fotografía existente.
+        await tester.tap(find.byKey(const ValueKey('miniatura-existente-0')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('dialog-vista-previa-album')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('btn-cerrar-vista-previa')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('dialog-vista-previa-album')),
+          findsNothing,
+        );
+
+        // Vista previa de fotografía nueva.
+        final idNueva = ctx.state.imagenesNuevasAlbum.single.idLocal;
+        await tester.tap(find.byKey(ValueKey('miniatura-nueva-$idNueva')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('dialog-vista-previa-album')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('btn-cerrar-vista-previa')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('dialog-vista-previa-album')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'bloquea guardado con cambios pendientes en el álbum, permite cancelar y guarda normalmente sin cambios',
+      (tester) async {
+        var cancelado = false;
+        final ctxSinCambios = await _montarFormulario(
+          tester,
+          producto: _productoBase(
+            imagenesAdicionales: const ['https://ejemplo.com/1.jpg'],
+          ),
+          mostrarInterfazAlbumExperimental: true,
+          onCancelar: () => cancelado = true,
+        );
+
+        // Sin cambios en el álbum, el guardado funciona normalmente.
+        expect(
+          find.byKey(const ValueKey('aviso-guardado-album-pendiente')),
+          findsNothing,
+        );
+        await tester.tap(find.text('Actualizar producto'));
+        await tester.pumpAndSettle();
+        expect(ctxSinCambios.arnes.guardados, hasLength(1));
+
+        // Con una fotografía retirada, se bloquea botón y método guardar().
+        await tester.tap(find.byKey(const ValueKey('btn-retirar-existente-0')));
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey('aviso-guardado-album-pendiente')),
+          findsOneWidget,
+        );
+        final botonGuardar = tester.widget<ElevatedButton>(
+          find.widgetWithText(ElevatedButton, 'Actualizar producto'),
+        );
+        expect(botonGuardar.onPressed, isNull);
+
+        await ctxSinCambios.state.guardar();
+        await tester.pump();
+        expect(ctxSinCambios.arnes.guardados, hasLength(1));
+
+        // Cancelar sigue funcionando sin modificar el producto.
+        await tester.tap(find.text('Cancelar'));
+        await tester.pump();
+        expect(cancelado, isTrue);
+      },
+    );
+
+    testWidgets(
+      'diseño responsivo sin errores de overflow en móvil, tablet y escritorio',
+      (tester) async {
+        final tamanos = <Size>[
+          const Size(360, 800),
+          const Size(390, 844),
+          const Size(768, 1024),
+          const Size(1280, 900),
+        ];
+
+        for (final size in tamanos) {
+          await _montarFormulario(
+            tester,
+            producto: _productoBase(
+              imagenesAdicionales: const [
+                'https://ejemplo.com/1.jpg',
+                'https://ejemplo.com/2.jpg',
+                'https://ejemplo.com/3.jpg',
+              ],
+            ),
+            mostrarInterfazAlbumExperimental: true,
+            tamanoPantalla: size,
+          );
+
+          expect(
+            tester.takeException(),
+            isNull,
+            reason: 'Overflow inesperado en tamaño $size',
+          );
+          expect(
+            find.byKey(const ValueKey('seccion-album-imagenes')),
+            findsOneWidget,
+          );
+          expect(find.text('3 / 5'), findsOneWidget);
+        }
       },
     );
   });

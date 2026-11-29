@@ -40,10 +40,22 @@ class RegistrarProductoView extends StatefulWidget {
   static const double maxAltoImagen = 1600;
   static const int calidadCompresionJpeg = 82;
 
+  /// Bandera temporal de Etapa 2C para pruebas locales de la interfaz del álbum
+  /// (`--dart-define=HABILITAR_ALBUM_ADMIN=true`). Desactivada por defecto en
+  /// producción y se retirará en la Etapa 2D.
+  static const bool habilitarInterfazAlbumPorDefecto = bool.fromEnvironment(
+    'HABILITAR_ALBUM_ADMIN',
+    defaultValue: false,
+  );
+
   final Producto? producto;
   final bool integrado;
   final VoidCallback? onGuardado;
   final VoidCallback? onCancelar;
+
+  /// Bandera temporal para habilitar la interfaz del álbum en pruebas o
+  /// desarrollo local. Si es `null`, usa [habilitarInterfazAlbumPorDefecto].
+  final bool? mostrarInterfazAlbumExperimental;
 
   /// Inyección opcional para pruebas. Si es `null` se usa
   /// [CategoriaController.cargarCategorias].
@@ -87,6 +99,7 @@ class RegistrarProductoView extends StatefulWidget {
     this.integrado = false,
     this.onGuardado,
     this.onCancelar,
+    this.mostrarInterfazAlbumExperimental,
     this.cargarCategorias,
     this.guardarProducto,
     this.seleccionarImagenPrincipal,
@@ -141,6 +154,16 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
       !_guardando && !_seleccionandoImagenes && espaciosDisponiblesAlbum > 0;
 
   bool get seleccionandoImagenes => _seleccionandoImagenes;
+
+  bool get _interfazAlbumHabilitada =>
+      widget.mostrarInterfazAlbumExperimental ??
+      RegistrarProductoView.habilitarInterfazAlbumPorDefecto;
+
+  bool get tieneCambiosPendientesAlbum =>
+      _imagenesNuevas.isNotEmpty || _imagenesExistentesRetiradas.isNotEmpty;
+
+  bool get _guardadoBloqueadoPorAlbum =>
+      _interfazAlbumHabilitada && tieneCambiosPendientesAlbum;
 
   List<String> get imagenesExistentesAlbum =>
       List<String>.unmodifiable(_imagenesExistentes);
@@ -575,6 +598,13 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
   Future<void> guardar() async {
     if (_guardando || _seleccionandoImagenes) return;
 
+    if (_guardadoBloqueadoPorAlbum) {
+      _mostrarMensaje(
+        'El guardado de cambios en el álbum todavía no está disponible.',
+      );
+      return;
+    }
+
     final nombre = nombreCtrl.text.trim();
     final descripcion = descripcionCtrl.text.trim();
     final precioTexto = precioCtrl.text.trim();
@@ -793,6 +823,527 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
     );
   }
 
+  Widget _placeholderErrorMiniatura({double iconoSize = 26}) {
+    return Container(
+      color: _rosaSuave,
+      alignment: Alignment.center,
+      child: Icon(
+        Icons.broken_image_outlined,
+        size: iconoSize,
+        color: _grisTexto,
+      ),
+    );
+  }
+
+  void _mostrarVistaPreviaImagen(
+    BuildContext context, {
+    String? url,
+    Uint8List? bytes,
+    required String etiqueta,
+  }) {
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.78),
+      builder: (dialogContext) {
+        final tamano = MediaQuery.sizeOf(dialogContext);
+        final maxAncho = (tamano.width * 0.92).clamp(240.0, 720.0);
+        final maxAlto = (tamano.height * 0.85).clamp(240.0, 760.0);
+
+        Widget imagenAmpliada;
+        if (bytes != null) {
+          imagenAmpliada = Image.memory(
+            bytes,
+            fit: BoxFit.contain,
+            errorBuilder: (_, __, ___) => _construirErrorVistaPrevia(),
+          );
+        } else if (url != null && url.trim().isNotEmpty) {
+          imagenAmpliada = Image.network(
+            url.trim(),
+            fit: BoxFit.contain,
+            loadingBuilder: (context, child, loadingProgress) {
+              if (loadingProgress == null) return child;
+              return const Center(
+                child: SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.5,
+                    color: Colors.white,
+                  ),
+                ),
+              );
+            },
+            errorBuilder: (_, __, ___) => _construirErrorVistaPrevia(),
+          );
+        } else {
+          imagenAmpliada = _construirErrorVistaPrevia();
+        }
+
+        return Dialog(
+          key: const ValueKey('dialog-vista-previa-album'),
+          backgroundColor: Colors.transparent,
+          insetPadding: const EdgeInsets.all(16),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: maxAncho,
+              maxHeight: maxAlto,
+            ),
+            child: Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFF171717),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.14),
+                ),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 8, 6),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: etiqueta == 'Nueva'
+                                ? _rojoMarca
+                                : Colors.white.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            etiqueta,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        const Spacer(),
+                        IconButton(
+                          key: const ValueKey('btn-cerrar-vista-previa'),
+                          onPressed: () => Navigator.pop(dialogContext),
+                          icon: const Icon(Icons.close_rounded),
+                          color: Colors.white,
+                          tooltip: 'Cerrar',
+                        ),
+                      ],
+                    ),
+                  ),
+                  Flexible(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Center(child: imagenAmpliada),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _construirErrorVistaPrevia() {
+    return const Padding(
+      padding: EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.broken_image_outlined,
+            size: 46,
+            color: Colors.white70,
+          ),
+          SizedBox(height: 10),
+          Text(
+            'No se pudo cargar la fotografía.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white70, fontSize: 13.5),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _construirMiniaturaAlbum({
+    required Key tileKey,
+    required Key removeKey,
+    required double tamano,
+    required Widget imagen,
+    required String etiqueta,
+    required bool esNueva,
+    required VoidCallback onVerPrevia,
+    required VoidCallback onRetirar,
+  }) {
+    final deshabilitado = _guardando || _seleccionandoImagenes;
+
+    return SizedBox(
+      key: tileKey,
+      width: tamano,
+      height: tamano,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Material(
+            color: _rosaSuave,
+            borderRadius: BorderRadius.circular(12),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onVerPrevia,
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: esNueva
+                        ? _rojoMarca.withValues(alpha: 0.45)
+                        : _bordeSuave,
+                    width: 1.2,
+                  ),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(11),
+                  child: imagen,
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            left: 5,
+            bottom: 5,
+            child: IgnorePointer(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: esNueva
+                      ? _rojoMarca
+                      : Colors.black.withValues(alpha: 0.65),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  etiqueta,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    height: 1.1,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            top: 4,
+            right: 4,
+            child: Tooltip(
+              message: 'Quitar fotografía',
+              child: Material(
+                color: deshabilitado
+                    ? Colors.black.withValues(alpha: 0.30)
+                    : Colors.black.withValues(alpha: 0.68),
+                shape: const CircleBorder(),
+                child: InkWell(
+                  key: removeKey,
+                  customBorder: const CircleBorder(),
+                  onTap: deshabilitado ? null : onRetirar,
+                  child: const SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 15,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _construirSeccionAlbum(BuildContext context) {
+    final total = totalImagenesAdicionales;
+    final maximo = RegistrarProductoView.maxImagenesAdicionales;
+
+    return Container(
+      key: const ValueKey('seccion-album-imagenes'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _bordeSuave, width: 1.2),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.photo_library_outlined,
+                size: 20,
+                color: _grisTexto,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Álbum de imágenes',
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                    color: _negroElegante,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                key: const ValueKey('contador-album-imagenes'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: _rosaSuave,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: _bordeSuave),
+                ),
+                child: Text(
+                  '$total / $maximo',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: _rojoMarca,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Agrega fotografías de los diferentes colores del mismo estilo. Todas comparten el mismo precio.',
+            style: TextStyle(fontSize: 12.5, color: _grisTexto, height: 1.35),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Máximo 5 fotografías adicionales. Formatos JPG, PNG y WebP. Hasta 5 MB por imagen.',
+            style: TextStyle(
+              fontSize: 11.5,
+              color: _grisTexto.withValues(alpha: 0.85),
+              height: 1.3,
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (total == 0)
+            const Text(
+              'Aún no has agregado fotografías adicionales.',
+              style: TextStyle(fontSize: 12.5, color: _grisTexto),
+            )
+          else
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final tamanoMiniatura = constraints.maxWidth < 310
+                    ? 84.0
+                    : 92.0;
+
+                return Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    for (var i = 0; i < _imagenesExistentes.length; i++)
+                      _construirMiniaturaAlbum(
+                        tileKey: ValueKey('miniatura-existente-$i'),
+                        removeKey: ValueKey('btn-retirar-existente-$i'),
+                        tamano: tamanoMiniatura,
+                        imagen: Image.network(
+                          _imagenesExistentes[i],
+                          fit: BoxFit.cover,
+                          width: tamanoMiniatura,
+                          height: tamanoMiniatura,
+                          loadingBuilder: (context, child, loadingProgress) {
+                            if (loadingProgress == null) return child;
+                            return Container(
+                              color: _rosaSuave,
+                              alignment: Alignment.center,
+                              child: const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: _rojoMarca,
+                                ),
+                              ),
+                            );
+                          },
+                          errorBuilder: (_, __, ___) =>
+                              _placeholderErrorMiniatura(),
+                        ),
+                        etiqueta: 'Guardada',
+                        esNueva: false,
+                        onVerPrevia: () => _mostrarVistaPreviaImagen(
+                          context,
+                          url: _imagenesExistentes[i],
+                          etiqueta: 'Guardada',
+                        ),
+                        onRetirar: () =>
+                            retirarImagenExistente(_imagenesExistentes[i]),
+                      ),
+                    for (final item in _imagenesNuevas)
+                      _construirMiniaturaAlbum(
+                        tileKey: ValueKey('miniatura-nueva-${item.idLocal}'),
+                        removeKey: ValueKey('btn-retirar-nueva-${item.idLocal}'),
+                        tamano: tamanoMiniatura,
+                        imagen: Image.memory(
+                          item.bytes,
+                          fit: BoxFit.cover,
+                          width: tamanoMiniatura,
+                          height: tamanoMiniatura,
+                          errorBuilder: (_, __, ___) =>
+                              _placeholderErrorMiniatura(),
+                        ),
+                        etiqueta: 'Nueva',
+                        esNueva: true,
+                        onVerPrevia: () => _mostrarVistaPreviaImagen(
+                          context,
+                          bytes: item.bytes,
+                          etiqueta: 'Nueva',
+                        ),
+                        onRetirar: () => retirarImagenNueva(item.idLocal),
+                      ),
+                  ],
+                );
+              },
+            ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              OutlinedButton(
+                key: const ValueKey('btn-agregar-fotografias-album'),
+                onPressed: puedeAgregarImagenesAlbum
+                    ? seleccionarImagenesAdicionales
+                    : null,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: _rojoMarca,
+                  side: BorderSide(
+                    color: puedeAgregarImagenesAlbum
+                        ? _rojoMarca
+                        : _bordeSuave,
+                    width: 1.2,
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  textStyle: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.add_photo_alternate_outlined, size: 18),
+                    SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'Agregar fotografías',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (seleccionandoImagenes)
+                const Row(
+                  key: ValueKey('indicador-procesando-album'),
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: _rojoMarca,
+                      ),
+                    ),
+                    SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'Procesando fotografías...',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12.5, color: _grisTexto),
+                      ),
+                    ),
+                  ],
+                )
+              else if (espaciosDisponiblesAlbum == 0)
+                const Text(
+                  'Límite de 5 fotografías alcanzado.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: _grisTexto,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+            ],
+          ),
+          if (_guardadoBloqueadoPorAlbum) ...[
+            const SizedBox(height: 12),
+            Container(
+              key: const ValueKey('aviso-guardado-album-pendiente'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: _rosaSuave,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: _rojoMarca.withValues(alpha: 0.35),
+                ),
+              ),
+              child: const Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.info_outline_rounded,
+                    size: 18,
+                    color: _rojoMarca,
+                  ),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'El guardado del álbum todavía no está disponible. Puedes cancelar la edición sin modificar el producto.',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: _negroElegante,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _chipCategoria({
     required String id,
     required String etiqueta,
@@ -892,9 +1443,11 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
               ),
             ),
             SizedBox(width: 10),
-            Text(
-              'Cargando categorías...',
-              style: TextStyle(fontSize: 13, color: _grisTexto),
+            Expanded(
+              child: Text(
+                'Cargando categorías...',
+                style: TextStyle(fontSize: 13, color: _grisTexto),
+              ),
             ),
           ],
         ),
@@ -1055,6 +1608,10 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
                   ),
                   const SizedBox(height: 22),
                   _construirSelectorImagen(),
+                  if (_interfazAlbumHabilitada) ...[
+                    const SizedBox(height: 18),
+                    _construirSeccionAlbum(context),
+                  ],
                   const SizedBox(height: 22),
                   TextField(
                     controller: nombreCtrl,
@@ -1118,7 +1675,10 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
                         child: const Text('Cancelar'),
                       ),
                       ElevatedButton(
-                        onPressed: (_guardando || _seleccionandoImagenes)
+                        onPressed:
+                            (_guardando ||
+                                _seleccionandoImagenes ||
+                                _guardadoBloqueadoPorAlbum)
                             ? null
                             : guardar,
                         style: ElevatedButton.styleFrom(
