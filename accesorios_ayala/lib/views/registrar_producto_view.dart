@@ -9,7 +9,37 @@ import '../models/categoria.dart';
 import '../controllers/producto_controller.dart';
 import '../controllers/categoria_controller.dart';
 
+class _FormatoImagenDetectado {
+  final String mimeType;
+  final String extension;
+
+  const _FormatoImagenDetectado({
+    required this.mimeType,
+    required this.extension,
+  });
+}
+
+class _ImagenAlbumPendiente {
+  final String idLocal;
+  final Uint8List bytes;
+  final String mimeType;
+  final String extension;
+
+  const _ImagenAlbumPendiente({
+    required this.idLocal,
+    required this.bytes,
+    required this.mimeType,
+    required this.extension,
+  });
+}
+
 class RegistrarProductoView extends StatefulWidget {
+  static const int maxImagenesAdicionales = 5;
+  static const int maxPesoImagenBytes = 5 * 1024 * 1024;
+  static const double maxAnchoImagen = 1600;
+  static const double maxAltoImagen = 1600;
+  static const int calidadCompresionJpeg = 82;
+
   final Producto? producto;
   final bool integrado;
   final VoidCallback? onGuardado;
@@ -23,6 +53,34 @@ class RegistrarProductoView extends StatefulWidget {
   /// [ProductoController.guardarProducto].
   final Future<void> Function(Producto producto)? guardarProducto;
 
+  /// Inyección opcional para pruebas. Si es `null` se usa
+  /// [ImagePicker.pickImage].
+  final Future<XFile?> Function({
+    double? maxWidth,
+    double? maxHeight,
+    int? imageQuality,
+  })?
+  seleccionarImagenPrincipal;
+
+  /// Inyección opcional para pruebas. Si es `null` se usa
+  /// [ImagePicker.pickMultiImage].
+  final Future<List<XFile>> Function({
+    double? maxWidth,
+    double? maxHeight,
+    int? imageQuality,
+    int? limit,
+  })?
+  seleccionarImagenesMultiples;
+
+  /// Inyección opcional para pruebas. Si es `null` se usa
+  /// [RegistrarProductoViewState.subirImagenStorage].
+  final Future<String?> Function(
+    Uint8List bytes, {
+    required String extension,
+    required String contentType,
+  })?
+  subirImagenPrincipal;
+
   const RegistrarProductoView({
     super.key,
     this.producto,
@@ -31,13 +89,16 @@ class RegistrarProductoView extends StatefulWidget {
     this.onCancelar,
     this.cargarCategorias,
     this.guardarProducto,
+    this.seleccionarImagenPrincipal,
+    this.seleccionarImagenesMultiples,
+    this.subirImagenPrincipal,
   });
 
   @override
-  State<RegistrarProductoView> createState() => _RegistrarProductoViewState();
+  State<RegistrarProductoView> createState() => RegistrarProductoViewState();
 }
 
-class _RegistrarProductoViewState extends State<RegistrarProductoView> {
+class RegistrarProductoViewState extends State<RegistrarProductoView> {
   static const Color _rojoMarca = Color(0xFFD9232E);
   static const Color _rosaSuave = Color(0xFFFFF1F2);
   static const Color _fondoClaro = Color(0xFFFAFAFA);
@@ -50,7 +111,16 @@ class _RegistrarProductoViewState extends State<RegistrarProductoView> {
   final precioCtrl = TextEditingController();
 
   Uint8List? imagenBytes;
+  String? _imagenPrincipalMimeType;
+  String? _imagenPrincipalExtension;
   bool _guardando = false;
+  bool _seleccionandoImagenes = false;
+
+  // Estado interno del álbum de imágenes adicionales (solo en memoria en Etapa 2B).
+  final List<String> _imagenesExistentes = <String>[];
+  final List<_ImagenAlbumPendiente> _imagenesNuevas = <_ImagenAlbumPendiente>[];
+  final List<String> _imagenesExistentesRetiradas = <String>[];
+  int _contadorIdImagenLocal = 0;
 
   // Categorías: la selección parte SIEMPRE de las asignadas al producto y
   // nunca se filtra contra las categorías cargadas (preserva ocultas y no
@@ -60,13 +130,52 @@ class _RegistrarProductoViewState extends State<RegistrarProductoView> {
   bool _cargandoCategorias = true;
   String? _errorCategorias;
 
-  Future<String?> subirImagenStorage(Uint8List bytes) async {
+  int get totalImagenesAdicionales =>
+      _imagenesExistentes.length + _imagenesNuevas.length;
+
+  int get espaciosDisponiblesAlbum =>
+      (RegistrarProductoView.maxImagenesAdicionales - totalImagenesAdicionales)
+          .clamp(0, RegistrarProductoView.maxImagenesAdicionales);
+
+  bool get puedeAgregarImagenesAlbum =>
+      !_guardando && !_seleccionandoImagenes && espaciosDisponiblesAlbum > 0;
+
+  bool get seleccionandoImagenes => _seleccionandoImagenes;
+
+  List<String> get imagenesExistentesAlbum =>
+      List<String>.unmodifiable(_imagenesExistentes);
+
+  List<String> get imagenesRetiradasAlbum =>
+      List<String>.unmodifiable(_imagenesExistentesRetiradas);
+
+  List<({String idLocal, Uint8List bytes, String mimeType, String extension})>
+  get imagenesNuevasAlbum => List.unmodifiable(
+    _imagenesNuevas.map(
+      (item) => (
+        idLocal: item.idLocal,
+        bytes: item.bytes,
+        mimeType: item.mimeType,
+        extension: item.extension,
+      ),
+    ),
+  );
+
+  String? get imagenPrincipalMimeType => _imagenPrincipalMimeType;
+
+  String? get imagenPrincipalExtension => _imagenPrincipalExtension;
+
+  Future<String?> subirImagenStorage(
+    Uint8List bytes, {
+    String extension = 'jpg',
+    String contentType = 'image/jpeg',
+  }) async {
     try {
-      final fileName = 'productos/${DateTime.now().millisecondsSinceEpoch}.jpg';
+      final fileName =
+          'productos/${DateTime.now().millisecondsSinceEpoch}.$extension';
 
       final ref = FirebaseStorage.instance.ref().child(fileName);
 
-      await ref.putData(bytes, SettableMetadata(contentType: 'image/jpeg'));
+      await ref.putData(bytes, SettableMetadata(contentType: contentType));
 
       final url = await ref.getDownloadURL();
 
@@ -75,6 +184,147 @@ class _RegistrarProductoViewState extends State<RegistrarProductoView> {
       debugPrint('Error subiendo imagen: $e');
       return null;
     }
+  }
+
+  static _FormatoImagenDetectado? _detectarFormatoImagen(Uint8List bytes) {
+    // JPEG: FF D8 FF
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xFF &&
+        bytes[1] == 0xD8 &&
+        bytes[2] == 0xFF) {
+      return const _FormatoImagenDetectado(
+        mimeType: 'image/jpeg',
+        extension: 'jpg',
+      );
+    }
+
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (bytes.length >= 8 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47 &&
+        bytes[4] == 0x0D &&
+        bytes[5] == 0x0A &&
+        bytes[6] == 0x1A &&
+        bytes[7] == 0x0A) {
+      return const _FormatoImagenDetectado(
+        mimeType: 'image/png',
+        extension: 'png',
+      );
+    }
+
+    // WebP: RIFF....WEBP
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return const _FormatoImagenDetectado(
+        mimeType: 'image/webp',
+        extension: 'webp',
+      );
+    }
+
+    return null;
+  }
+
+  Future<({_FormatoImagenDetectado? formato, String? error})>
+  _validarImagenBytes(Uint8List bytes) async {
+    if (bytes.isEmpty) {
+      return (formato: null, error: 'El archivo seleccionado está vacío.');
+    }
+
+    if (bytes.lengthInBytes > RegistrarProductoView.maxPesoImagenBytes) {
+      return (
+        formato: null,
+        error: 'La fotografía supera el límite máximo de 5 MB.',
+      );
+    }
+
+    final formato = _detectarFormatoImagen(bytes);
+    if (formato == null) {
+      return (
+        formato: null,
+        error:
+            'Formato no permitido. Usa únicamente imágenes JPG, JPEG, PNG o WebP.',
+      );
+    }
+
+    Codec? codec;
+    FrameInfo? frame;
+    try {
+      codec = await instantiateImageCodec(bytes);
+      frame = await codec.getNextFrame();
+    } catch (_) {
+      return (
+        formato: null,
+        error: 'El archivo no corresponde a una imagen válida.',
+      );
+    } finally {
+      frame?.image.dispose();
+      codec?.dispose();
+    }
+
+    return (formato: formato, error: null);
+  }
+
+  void _establecerSeleccionandoImagenes(bool valor) {
+    if (_seleccionandoImagenes == valor) return;
+    if (mounted) {
+      setState(() {
+        _seleccionandoImagenes = valor;
+      });
+    } else {
+      _seleccionandoImagenes = valor;
+    }
+  }
+
+  Future<bool> _superaPesoMaximoAntesDeLeer(XFile archivo) async {
+    try {
+      final longitud = await archivo.length();
+      return longitud > RegistrarProductoView.maxPesoImagenBytes;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<XFile?> _pickImagePorDefecto({
+    double? maxWidth,
+    double? maxHeight,
+    int? imageQuality,
+  }) {
+    return ImagePicker().pickImage(
+      source: ImageSource.gallery,
+      maxWidth: maxWidth,
+      maxHeight: maxHeight,
+      imageQuality: imageQuality,
+    );
+  }
+
+  Future<List<XFile>> _pickMultiImagePorDefecto({
+    double? maxWidth,
+    double? maxHeight,
+    int? imageQuality,
+    int? limit,
+  }) {
+    return ImagePicker().pickMultiImage(
+      maxWidth: maxWidth,
+      maxHeight: maxHeight,
+      imageQuality: imageQuality,
+      limit: limit,
+    );
+  }
+
+  void _mostrarMensaje(String mensaje) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(mensaje)),
+    );
   }
 
   @override
@@ -87,6 +337,9 @@ class _RegistrarProductoViewState extends State<RegistrarProductoView> {
       precioCtrl.text = widget.producto!.precio.toString();
     }
 
+    _imagenesExistentes.addAll(
+      widget.producto?.imagenesAdicionales ?? const <String>[],
+    );
     _categoriasSeleccionadas.addAll(
       widget.producto?.categoriaIds ?? const <String>[],
     );
@@ -132,28 +385,195 @@ class _RegistrarProductoViewState extends State<RegistrarProductoView> {
   }
 
   Future<void> seleccionarImagen() async {
-    if (_guardando) return;
+    if (_guardando || _seleccionandoImagenes) return;
 
-    final picker = ImagePicker();
-    final image = await picker.pickImage(
-      source: ImageSource.gallery,
-      imageQuality: 30,
-      maxWidth: 600,
-      maxHeight: 600,
-    );
+    _establecerSeleccionandoImagenes(true);
+    try {
+      final image = await (widget.seleccionarImagenPrincipal ??
+          _pickImagePorDefecto)(
+        imageQuality: RegistrarProductoView.calidadCompresionJpeg,
+        maxWidth: RegistrarProductoView.maxAnchoImagen,
+        maxHeight: RegistrarProductoView.maxAltoImagen,
+      );
 
-    if (image == null) return;
+      if (!mounted || image == null) return;
 
-    final bytes = await image.readAsBytes();
-    if (!mounted) return;
+      if (await _superaPesoMaximoAntesDeLeer(image)) {
+        _mostrarMensaje('La fotografía supera el límite máximo de 5 MB.');
+        return;
+      }
+
+      final bytes = await image.readAsBytes();
+      if (!mounted) return;
+
+      final validacion = await _validarImagenBytes(bytes);
+      if (!mounted) return;
+
+      if (validacion.formato == null) {
+        _mostrarMensaje(
+          validacion.error ?? 'La fotografía seleccionada no es válida.',
+        );
+        return;
+      }
+
+      setState(() {
+        imagenBytes = bytes;
+        _imagenPrincipalMimeType = validacion.formato!.mimeType;
+        _imagenPrincipalExtension = validacion.formato!.extension;
+      });
+    } catch (e) {
+      debugPrint('Error seleccionando imagen principal: $e');
+      _mostrarMensaje(
+        'No se pudo seleccionar la fotografía. Intenta nuevamente.',
+      );
+    } finally {
+      _establecerSeleccionandoImagenes(false);
+    }
+  }
+
+  Future<void> seleccionarImagenesAdicionales() async {
+    if (_guardando || _seleccionandoImagenes) return;
+
+    final disponibles = espaciosDisponiblesAlbum;
+    if (disponibles <= 0) {
+      _mostrarMensaje(
+        'Ya alcanzaste el límite máximo de ${RegistrarProductoView.maxImagenesAdicionales} fotografías adicionales.',
+      );
+      return;
+    }
+
+    _establecerSeleccionandoImagenes(true);
+    try {
+      final List<XFile> seleccionados;
+      if (disponibles >= 2) {
+        seleccionados = await (widget.seleccionarImagenesMultiples ??
+            _pickMultiImagePorDefecto)(
+          imageQuality: RegistrarProductoView.calidadCompresionJpeg,
+          maxWidth: RegistrarProductoView.maxAnchoImagen,
+          maxHeight: RegistrarProductoView.maxAltoImagen,
+          limit: disponibles,
+        );
+      } else {
+        final unica = await (widget.seleccionarImagenPrincipal ??
+            _pickImagePorDefecto)(
+          imageQuality: RegistrarProductoView.calidadCompresionJpeg,
+          maxWidth: RegistrarProductoView.maxAnchoImagen,
+          maxHeight: RegistrarProductoView.maxAltoImagen,
+        );
+        seleccionados = unica == null ? const <XFile>[] : <XFile>[unica];
+      }
+
+      if (!mounted || seleccionados.isEmpty) return;
+
+      final nuevasValidas = <_ImagenAlbumPendiente>[];
+      int rechazadasInvalidas = 0;
+      String? primerErrorValidacion;
+      int descartadasPorLimite = 0;
+
+      for (final archivo in seleccionados) {
+        if (nuevasValidas.length >= disponibles) {
+          descartadasPorLimite++;
+          continue;
+        }
+
+        try {
+          if (await _superaPesoMaximoAntesDeLeer(archivo)) {
+            rechazadasInvalidas++;
+            primerErrorValidacion ??=
+                'La fotografía supera el límite máximo de 5 MB.';
+            continue;
+          }
+
+          final bytes = await archivo.readAsBytes();
+          if (!mounted) return;
+
+          final validacion = await _validarImagenBytes(bytes);
+          if (!mounted) return;
+
+          if (validacion.formato == null) {
+            rechazadasInvalidas++;
+            primerErrorValidacion ??= validacion.error;
+            continue;
+          }
+
+          _contadorIdImagenLocal++;
+          nuevasValidas.add(
+            _ImagenAlbumPendiente(
+              idLocal: 'img_local_$_contadorIdImagenLocal',
+              bytes: bytes,
+              mimeType: validacion.formato!.mimeType,
+              extension: validacion.formato!.extension,
+            ),
+          );
+        } catch (e) {
+          debugPrint('Error leyendo una fotografía adicional: $e');
+          if (!mounted) return;
+          rechazadasInvalidas++;
+          primerErrorValidacion ??=
+              'No se pudo leer una de las fotografías seleccionadas.';
+        }
+      }
+
+      if (!mounted) return;
+
+      if (nuevasValidas.isNotEmpty) {
+        setState(() {
+          _imagenesNuevas.addAll(nuevasValidas);
+        });
+      }
+
+      final avisos = <String>[];
+      if (rechazadasInvalidas == 1 && primerErrorValidacion != null) {
+        avisos.add(primerErrorValidacion);
+      } else if (rechazadasInvalidas > 1) {
+        avisos.add(
+          'Se rechazaron $rechazadasInvalidas fotografías por error de lectura, formato no permitido, archivo vacío o peso mayor a 5 MB.',
+        );
+      }
+
+      if (descartadasPorLimite > 0) {
+        avisos.add(
+          'No se pudieron agregar $descartadasPorLimite ${descartadasPorLimite == 1 ? 'fotografía' : 'fotografías'} por el límite máximo de ${RegistrarProductoView.maxImagenesAdicionales} imágenes adicionales.',
+        );
+      }
+
+      if (avisos.isNotEmpty) {
+        _mostrarMensaje(avisos.join(' '));
+      }
+    } catch (e) {
+      debugPrint('Error seleccionando imágenes adicionales: $e');
+      _mostrarMensaje(
+        'No se pudieron seleccionar las fotografías. Intenta nuevamente.',
+      );
+    } finally {
+      _establecerSeleccionandoImagenes(false);
+    }
+  }
+
+  void retirarImagenNueva(String idLocal) {
+    if (_guardando || _seleccionandoImagenes) return;
+    final indice = _imagenesNuevas.indexWhere((e) => e.idLocal == idLocal);
+    if (indice < 0) return;
 
     setState(() {
-      imagenBytes = bytes;
+      _imagenesNuevas.removeAt(indice);
+    });
+  }
+
+  void retirarImagenExistente(String url) {
+    if (_guardando || _seleccionandoImagenes) return;
+    if (!_imagenesExistentes.contains(url)) return;
+
+    setState(() {
+      _imagenesExistentes.remove(url);
+      if (!_imagenesExistentesRetiradas.contains(url)) {
+        _imagenesExistentesRetiradas.add(url);
+      }
     });
   }
 
   Future<void> guardar() async {
-    if (_guardando) return;
+    if (_guardando || _seleccionandoImagenes) return;
 
     final nombre = nombreCtrl.text.trim();
     final descripcion = descripcionCtrl.text.trim();
@@ -193,7 +613,22 @@ class _RegistrarProductoViewState extends State<RegistrarProductoView> {
     try {
       String imageUrlFinal;
       if (imagenBytes != null) {
-        final imageUrlSubida = await subirImagenStorage(imagenBytes!);
+        final extension = _imagenPrincipalExtension ?? 'jpg';
+        final contentType = _imagenPrincipalMimeType ?? 'image/jpeg';
+        final imageUrlSubida = await (widget.subirImagenPrincipal ??
+            (
+              Uint8List bytes, {
+              required String extension,
+              required String contentType,
+            }) => subirImagenStorage(
+              bytes,
+              extension: extension,
+              contentType: contentType,
+            ))(
+          imagenBytes!,
+          extension: extension,
+          contentType: contentType,
+        );
         if (!mounted) return;
 
         if (imageUrlSubida == null) {
@@ -319,7 +754,9 @@ class _RegistrarProductoViewState extends State<RegistrarProductoView> {
       child: Column(
         children: [
           InkWell(
-            onTap: _guardando ? null : seleccionarImagen,
+            onTap: (_guardando || _seleccionandoImagenes)
+                ? null
+                : seleccionarImagen,
             borderRadius: BorderRadius.circular(18),
             child: Container(
               width: 170,
@@ -337,7 +774,9 @@ class _RegistrarProductoViewState extends State<RegistrarProductoView> {
           ),
           const SizedBox(height: 10),
           TextButton.icon(
-            onPressed: _guardando ? null : seleccionarImagen,
+            onPressed: (_guardando || _seleccionandoImagenes)
+                ? null
+                : seleccionarImagen,
             icon: const Icon(Icons.photo_camera_outlined, size: 18),
             label: Text(
               tieneVistaPrevia
@@ -679,7 +1118,9 @@ class _RegistrarProductoViewState extends State<RegistrarProductoView> {
                         child: const Text('Cancelar'),
                       ),
                       ElevatedButton(
-                        onPressed: _guardando ? null : guardar,
+                        onPressed: (_guardando || _seleccionandoImagenes)
+                            ? null
+                            : guardar,
                         style: ElevatedButton.styleFrom(
                           backgroundColor: _rojoMarca,
                           foregroundColor: Colors.white,
