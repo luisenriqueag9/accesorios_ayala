@@ -2776,4 +2776,315 @@ void main() {
       );
     },
   );
+
+  group(
+    'RegistrarProductoView - Etapa 5C.3 controles administrativos de visibilidad individual',
+    () {
+      const urlP = 'https://storage.test/productos/p5c3/principal.jpg';
+      const urlA1 = 'https://storage.test/productos/p5c3/ad1.png';
+      const urlA2 = 'https://storage.test/productos/p5c3/ad2.webp';
+
+      testWidgets(
+        'carga estado inicial oculto, alterna principal/existentes/nuevas de forma independiente, actualiza contadores, respeta límite de 6 y avisa si todas están ocultas sin tocar visibleCatalogo',
+        (tester) async {
+          final producto = Producto(
+            id: 'p5c3',
+            nombre: 'Pulsera Colores',
+            descripcion: 'Desc',
+            precio: 220.0,
+            imageUrl: urlP,
+            imagenesAdicionales: const [urlA1, urlA2],
+            imagenesOcultas: const [urlA1],
+            visibleCatalogo: true,
+          );
+
+          final ctx = await _montarFormulario(
+            tester,
+            producto: producto,
+            usarSubirImagenPrincipalLegacy: false,
+            onPickMulti: () async => <XFile>[
+              _xFileDeBytes(_pngValido, name: 'nueva1.png'),
+              _xFileDeBytes(_webpValido, name: 'nueva2.webp'),
+              _xFileDeBytes(_pngValido, name: 'nueva3.png'),
+            ],
+          );
+
+          // Carga inicial: 3 fotos, 2 visibles, 1 oculta (urlA1).
+          expect(ctx.state.imagenPrincipalOculta, isFalse);
+          expect(ctx.state.esImagenExistenteOculta(urlA1), isTrue);
+          expect(ctx.state.esImagenExistenteOculta(urlA2), isFalse);
+          expect(find.text('Total: 3'), findsOneWidget);
+          expect(find.text('Visibles: 2'), findsOneWidget);
+          expect(find.text('Ocultas: 1'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('aviso-todas-fotografias-ocultas')),
+            findsNothing,
+          );
+
+          // Ocultar principal y urlA2 -> todas ocultas -> aparece aviso.
+          ctx.state.alternarVisibilidadImagenPrincipal();
+          ctx.state.alternarVisibilidadImagenExistente(urlA2);
+          await tester.pump();
+
+          expect(ctx.state.todasLasFotografiasOcultas, isTrue);
+          expect(find.text('Total: 3'), findsOneWidget);
+          expect(find.text('Visibles: 0'), findsOneWidget);
+          expect(find.text('Ocultas: 3'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('badge-oculta-principal')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('aviso-todas-fotografias-ocultas')),
+            findsOneWidget,
+          );
+
+          // Agregar 3 nuevas (llegando al límite de 5 adicionales = 6 totales contando ocultas).
+          await tester.runAsync(
+            () => ctx.state.seleccionarImagenesAdicionales(),
+          );
+          await tester.pump();
+
+          expect(ctx.state.totalImagenesAdicionales, 5);
+          expect(ctx.state.espaciosDisponiblesAlbum, 0);
+          expect(ctx.state.totalFotografiasProducto, 6);
+          expect(ctx.state.totalFotografiasVisibles, 3);
+          expect(ctx.state.totalFotografiasOcultas, 3);
+
+          // Ocultar una nueva pendiente por idLocal y retirar otra existente oculta:
+          // el estado de las demás no se altera.
+          final idNueva1 = ctx.state.imagenesNuevasAlbum.first.idLocal;
+          ctx.state.alternarVisibilidadImagenNueva(idNueva1);
+          ctx.state.retirarImagenExistente(urlA1);
+          await tester.pump();
+
+          expect(ctx.state.esImagenExistenteOculta(urlA1), isFalse);
+          expect(ctx.state.esImagenNuevaOculta(idNueva1), isTrue);
+          expect(ctx.state.imagenPrincipalOculta, isTrue);
+          expect(ctx.state.esImagenExistenteOculta(urlA2), isTrue);
+        },
+      );
+
+      testWidgets(
+        'guarda cambios exclusivos de visibilidad sin subidas ni eliminaciones en Storage y conserva visibleCatalogo',
+        (tester) async {
+          var subidasStorage = 0;
+          var eliminacionesStorage = 0;
+          Producto? productoGuardado;
+
+          final producto = Producto(
+            id: 'p5c3-solo-vis',
+            nombre: 'Collar',
+            descripcion: 'Desc',
+            precio: 300.0,
+            imageUrl: urlP,
+            imagenesAdicionales: const [urlA1, urlA2],
+            imagenesOcultas: const [urlA1],
+            visibleCatalogo: true,
+          );
+
+          final ctx = await _montarFormulario(
+            tester,
+            producto: producto,
+            usarSubirImagenPrincipalLegacy: false,
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {
+              subidasStorage++;
+            },
+            onEliminarRutaStorage: (_) async => eliminacionesStorage++,
+            onGuardarProducto: (p) async => productoGuardado = p,
+          );
+
+          // Mostrar urlA1 y ocultar principal y urlA2.
+          ctx.state.alternarVisibilidadImagenExistente(urlA1);
+          ctx.state.alternarVisibilidadImagenPrincipal();
+          ctx.state.alternarVisibilidadImagenExistente(urlA2);
+          await tester.pump();
+
+          await tester.runAsync(() => ctx.state.guardar());
+          await tester.pump();
+
+          expect(subidasStorage, 0);
+          expect(eliminacionesStorage, 0);
+          expect(productoGuardado, isNotNull);
+          expect(productoGuardado!.imagenesOcultas, [urlP, urlA2]);
+          expect(productoGuardado!.visibleCatalogo, isTrue);
+          expect(productoGuardado!.imagenesAdicionales, [urlA1, urlA2]);
+        },
+      );
+
+      testWidgets(
+        'persiste fotografías nuevas marcadas como ocultas, reinicia principal al reemplazarla y cancela sin escrituras',
+        (tester) async {
+          Producto? productoGuardado;
+          var llamadasGuardar = 0;
+          var llamadasStorage = 0;
+
+          final producto = Producto(
+            id: 'p5c3-new',
+            nombre: 'Arete',
+            descripcion: 'Desc',
+            precio: 140.0,
+            imageUrl: urlP,
+            imagenesAdicionales: const [urlA1],
+            imagenesOcultas: const [urlP],
+          );
+
+          // 1) Cancelación: no escribe en Firestore ni Storage.
+          var cancelado = false;
+          final ctxCancel = await _montarFormulario(
+            tester,
+            producto: producto,
+            usarSubirImagenPrincipalLegacy: false,
+            onCancelar: () => cancelado = true,
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {
+              llamadasStorage++;
+            },
+            onGuardarProducto: (p) async => llamadasGuardar++,
+          );
+
+          ctxCancel.state.alternarVisibilidadImagenExistente(urlA1);
+          await tester.pump();
+          await tester.ensureVisible(find.text('Cancelar'));
+          await tester.tap(find.text('Cancelar'));
+          await tester.pump();
+
+          expect(cancelado, isTrue);
+          expect(llamadasGuardar, 0);
+          expect(llamadasStorage, 0);
+
+          // 2) Reemplazar principal oculta (debe iniciar visible) y agregar nueva marcada como oculta.
+          final ctxSave = await _montarFormulario(
+            tester,
+            producto: producto,
+            usarSubirImagenPrincipalLegacy: false,
+            onPickSingle: () async =>
+                _xFileDeBytes(_pngValido, name: 'principal_nueva.png'),
+            onPickMulti: () async => <XFile>[
+              _xFileDeBytes(_webpValido, name: 'color_agotado.webp'),
+            ],
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {},
+            onObtenerUrlStoragePorRuta: (ruta) async =>
+                'https://storage.test/$ruta',
+            onGuardarProducto: (p) async => productoGuardado = p,
+          );
+
+          expect(ctxSave.state.imagenPrincipalOculta, isTrue);
+          await tester.runAsync(() => ctxSave.state.seleccionarImagen());
+          expect(ctxSave.state.imagenPrincipalOculta, isFalse);
+
+          await tester.runAsync(
+            () => ctxSave.state.seleccionarImagenesAdicionales(),
+          );
+          final idNueva = ctxSave.state.imagenesNuevasAlbum.single.idLocal;
+          ctxSave.state.alternarVisibilidadImagenNueva(idNueva);
+          await tester.pump();
+
+          await tester.runAsync(() => ctxSave.state.guardar());
+          await tester.pump();
+
+          expect(productoGuardado, isNotNull);
+          expect(productoGuardado!.esImagenOculta(productoGuardado!.imageUrl!), isFalse);
+          expect(productoGuardado!.imagenesAdicionales, hasLength(2));
+          final urlNuevaSubida = productoGuardado!.imagenesAdicionales.last;
+          expect(productoGuardado!.imagenesOcultas, [urlNuevaSubida]);
+        },
+      );
+
+      testWidgets(
+        'conserva estado de visibilidad tras fallo recuperable, respeta bloqueos de selección/guardado/incierto/confirmado y no hace overflow en 360x640',
+        (tester) async {
+          final completerPick = Completer<List<XFile>>();
+          var fallarSubida = true;
+          Producto? guardadoFinal;
+
+          final producto = Producto(
+            id: 'p5c3-locks',
+            nombre: 'Anillo',
+            descripcion: 'Desc',
+            precio: 180.0,
+            imageUrl: urlP,
+            imagenesAdicionales: const [urlA1],
+            imagenesOcultas: const [],
+          );
+
+          final ctx = await _montarFormulario(
+            tester,
+            producto: producto,
+            tamanoPantalla: const Size(360, 640),
+            usarSubirImagenPrincipalLegacy: false,
+            onPickMulti: () => completerPick.future,
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {
+              if (fallarSubida) {
+                throw Exception('fallo temporal de red');
+              }
+            },
+            onObtenerUrlStoragePorRuta: (ruta) async =>
+                'https://storage.test/$ruta',
+            onEliminarRutaStorage: (_) async {},
+            onGuardarProducto: (p) async => guardadoFinal = p,
+          );
+
+          // Sin overflow en 360x640.
+          expect(tester.takeException(), isNull);
+
+          // Ocultar urlA1 antes de iniciar selección.
+          ctx.state.alternarVisibilidadImagenExistente(urlA1);
+          await tester.pump();
+          expect(ctx.state.esImagenExistenteOculta(urlA1), isTrue);
+
+          // Durante selección activa, los cambios de visibilidad están bloqueados.
+          await tester.runAsync(() async {
+            final seleccion = ctx.state.seleccionarImagenesAdicionales();
+            ctx.state.alternarVisibilidadImagenPrincipal();
+            expect(ctx.state.imagenPrincipalOculta, isFalse);
+
+            completerPick.complete([
+              _xFileDeBytes(_pngValido, name: 'extra.png'),
+            ]);
+            await seleccion;
+          });
+          await tester.pump();
+
+          // Marcar la nueva como oculta y fallar subida: el estado local se conserva.
+          final idNueva = ctx.state.imagenesNuevasAlbum.single.idLocal;
+          ctx.state.alternarVisibilidadImagenNueva(idNueva);
+          await tester.pump();
+
+          await tester.runAsync(() => ctx.state.guardar());
+          await tester.pump();
+
+          expect(guardadoFinal, isNull);
+          expect(ctx.state.esImagenExistenteOculta(urlA1), isTrue);
+          expect(ctx.state.esImagenNuevaOculta(idNueva), isTrue);
+
+          // Reintento exitoso -> guardado confirmado bloquea nuevos cambios de visibilidad.
+          fallarSubida = false;
+          await tester.runAsync(() => ctx.state.guardar());
+          await tester.pump();
+
+          expect(guardadoFinal, isNotNull);
+          expect(ctx.state.guardadoConfirmado, isTrue);
+          ctx.state.alternarVisibilidadImagenPrincipal();
+          expect(ctx.state.imagenPrincipalOculta, isFalse);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    },
+  );
 }

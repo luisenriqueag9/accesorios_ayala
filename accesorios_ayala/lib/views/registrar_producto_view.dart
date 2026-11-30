@@ -312,10 +312,13 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
   bool _guardadoConfirmado = false;
   String? _mensajeProgresoGuardado;
 
-  // Estado interno del álbum de imágenes adicionales (solo en memoria en Etapa 2B).
+  // Estado interno del álbum de imágenes adicionales y visibilidad individual.
   final List<String> _imagenesExistentes = <String>[];
   final List<_ImagenAlbumPendiente> _imagenesNuevas = <_ImagenAlbumPendiente>[];
   final List<String> _imagenesExistentesRetiradas = <String>[];
+  bool _imagenPrincipalOculta = false;
+  final Set<String> _urlsExistentesOcultas = <String>{};
+  final Set<String> _idsNuevasOcultas = <String>{};
   int _contadorIdImagenLocal = 0;
 
   // Categorías: la selección parte SIEMPRE de las asignadas al producto y
@@ -328,6 +331,39 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
 
   int get totalImagenesAdicionales =>
       _imagenesExistentes.length + _imagenesNuevas.length;
+
+  bool get tieneFotografiaPrincipal =>
+      imagenBytes != null ||
+      (widget.producto?.imageUrl?.trim().isNotEmpty ?? false);
+
+  bool get imagenPrincipalOculta =>
+      tieneFotografiaPrincipal && _imagenPrincipalOculta;
+
+  bool esImagenExistenteOculta(String url) =>
+      _urlsExistentesOcultas.contains(url);
+
+  bool esImagenNuevaOculta(String idLocal) =>
+      _idsNuevasOcultas.contains(idLocal);
+
+  int get totalFotografiasProducto =>
+      (tieneFotografiaPrincipal ? 1 : 0) + totalImagenesAdicionales;
+
+  int get totalFotografiasOcultas {
+    var total = imagenPrincipalOculta ? 1 : 0;
+    for (final url in _imagenesExistentes) {
+      if (_urlsExistentesOcultas.contains(url)) total++;
+    }
+    for (final item in _imagenesNuevas) {
+      if (_idsNuevasOcultas.contains(item.idLocal)) total++;
+    }
+    return total;
+  }
+
+  int get totalFotografiasVisibles =>
+      totalFotografiasProducto - totalFotografiasOcultas;
+
+  bool get todasLasFotografiasOcultas =>
+      totalFotografiasProducto > 0 && totalFotografiasVisibles == 0;
 
   int get espaciosDisponiblesAlbum =>
       (RegistrarProductoView.maxImagenesAdicionales - totalImagenesAdicionales)
@@ -827,6 +863,19 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
     _imagenesExistentes.addAll(
       widget.producto?.imagenesAdicionales ?? const <String>[],
     );
+    if (widget.producto != null) {
+      final urlPrincipalInicial = widget.producto!.imageUrl?.trim();
+      if (urlPrincipalInicial != null && urlPrincipalInicial.isNotEmpty) {
+        _imagenPrincipalOculta = widget.producto!.esImagenOculta(
+          urlPrincipalInicial,
+        );
+      }
+      for (final url in _imagenesExistentes) {
+        if (widget.producto!.esImagenOculta(url)) {
+          _urlsExistentesOcultas.add(url);
+        }
+      }
+    }
     _categoriasSeleccionadas.addAll(
       widget.producto?.categoriaIds ?? const <String>[],
     );
@@ -909,6 +958,7 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
         imagenBytes = bytes;
         _imagenPrincipalMimeType = validacion.formato!.mimeType;
         _imagenPrincipalExtension = validacion.formato!.extension;
+        _imagenPrincipalOculta = false;
       });
     } catch (e) {
       debugPrint('Error seleccionando imagen principal: $e');
@@ -1050,6 +1100,7 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
 
     setState(() {
       _imagenesNuevas.removeAt(indice);
+      _idsNuevasOcultas.remove(idLocal);
     });
   }
 
@@ -1061,8 +1112,39 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
 
     setState(() {
       _imagenesExistentes.remove(url);
+      _urlsExistentesOcultas.remove(url);
       if (!_imagenesExistentesRetiradas.contains(url)) {
         _imagenesExistentesRetiradas.add(url);
+      }
+    });
+  }
+
+  void alternarVisibilidadImagenPrincipal() {
+    if (_controlesEdicionBloqueados || !mounted || !tieneFotografiaPrincipal) {
+      return;
+    }
+    setState(() {
+      _imagenPrincipalOculta = !_imagenPrincipalOculta;
+    });
+  }
+
+  void alternarVisibilidadImagenExistente(String url) {
+    if (_controlesEdicionBloqueados || !mounted) return;
+    if (!_imagenesExistentes.contains(url)) return;
+    setState(() {
+      if (!_urlsExistentesOcultas.remove(url)) {
+        _urlsExistentesOcultas.add(url);
+      }
+    });
+  }
+
+  void alternarVisibilidadImagenNueva(String idLocal) {
+    if (_controlesEdicionBloqueados || !mounted) return;
+    final existe = _imagenesNuevas.any((e) => e.idLocal == idLocal);
+    if (!existe) return;
+    setState(() {
+      if (!_idsNuevasOcultas.remove(idLocal)) {
+        _idsNuevasOcultas.add(idLocal);
       }
     });
   }
@@ -1215,9 +1297,9 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
     final principalMimeSnapshot = _imagenPrincipalMimeType ?? 'image/jpeg';
     final categoriasSnapshot = _categoriasSeleccionadas.toList();
     final visibleCatalogoSnapshot = widget.producto?.visibleCatalogo ?? true;
-    final imagenesOcultasSnapshot = List<String>.of(
-      widget.producto?.imagenesOcultas ?? const <String>[],
-    );
+    final principalOcultaSnapshot = _imagenPrincipalOculta;
+    final urlsExistentesOcultasSnapshot = Set<String>.of(_urlsExistentesOcultas);
+    final idsNuevasOcultasSnapshot = Set<String>.of(_idsNuevasOcultas);
 
     final requiereSubidaSeguraPrincipal =
         principalBytesSnapshot != null && widget.subirImagenPrincipal == null;
@@ -1305,6 +1387,22 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
       }
 
       // Fase 2: Escritura única en Firestore con el Producto completo.
+      final imagenesOcultasFinal = <String>[];
+      if (principalOcultaSnapshot) {
+        imagenesOcultasFinal.add(imageUrlFinal);
+      }
+      for (final url in existentesSnapshot) {
+        if (urlsExistentesOcultasSnapshot.contains(url)) {
+          imagenesOcultasFinal.add(url);
+        }
+      }
+      for (var i = 0; i < nuevasSnapshot.length; i++) {
+        if (idsNuevasOcultasSnapshot.contains(nuevasSnapshot[i].idLocal) &&
+            i < urlsAdicionalesSubidas.length) {
+          imagenesOcultasFinal.add(urlsAdicionalesSubidas[i]);
+        }
+      }
+
       final producto = Producto(
         id: productoId,
         nombre: nombre,
@@ -1315,7 +1413,7 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
           ...existentesSnapshot,
           ...urlsAdicionalesSubidas,
         ],
-        imagenesOcultas: imagenesOcultasSnapshot,
+        imagenesOcultas: imagenesOcultasFinal,
         visibleCatalogo: visibleCatalogoSnapshot,
         categoriaIds: categoriasSnapshot,
       );
@@ -1464,6 +1562,11 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
       contenidoImagen = _placeholderImagen();
     }
 
+    final ocultaPrincipal = imagenPrincipalOculta;
+    final contenidoVisual = ocultaPrincipal
+        ? Opacity(opacity: 0.45, child: contenidoImagen)
+        : contenidoImagen;
+
     return Center(
       child: Column(
         children: [
@@ -1480,23 +1583,92 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
               ),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(16),
-                child: contenidoImagen,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    contenidoVisual,
+                    if (ocultaPrincipal)
+                      Positioned(
+                        left: 8,
+                        bottom: 8,
+                        child: IgnorePointer(
+                          child: Container(
+                            key: const ValueKey('badge-oculta-principal'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.amber.shade800,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: const Text(
+                              'Oculta',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
           const SizedBox(height: 10),
-          TextButton.icon(
-            onPressed: _controlesEdicionBloqueados ? null : seleccionarImagen,
-            icon: const Icon(Icons.photo_camera_outlined, size: 18),
-            label: Text(
-              tieneVistaPrevia
-                  ? 'Cambiar fotografía'
-                  : 'Seleccionar fotografía',
-            ),
-            style: TextButton.styleFrom(
-              foregroundColor: _rojoMarca,
-              textStyle: const TextStyle(fontWeight: FontWeight.w600),
-            ),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              TextButton.icon(
+                onPressed: _controlesEdicionBloqueados
+                    ? null
+                    : seleccionarImagen,
+                icon: const Icon(Icons.photo_camera_outlined, size: 18),
+                label: Text(
+                  tieneVistaPrevia
+                      ? 'Cambiar fotografía'
+                      : 'Seleccionar fotografía',
+                ),
+                style: TextButton.styleFrom(
+                  foregroundColor: _rojoMarca,
+                  textStyle: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+              if (tieneVistaPrevia)
+                Tooltip(
+                  message: ocultaPrincipal
+                      ? 'Mostrar fotografía'
+                      : 'Ocultar fotografía',
+                  child: TextButton.icon(
+                    key: const ValueKey('btn-visibilidad-principal'),
+                    onPressed: _controlesEdicionBloqueados
+                        ? null
+                        : alternarVisibilidadImagenPrincipal,
+                    icon: Icon(
+                      ocultaPrincipal
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 18,
+                    ),
+                    label: Text(
+                      ocultaPrincipal
+                          ? 'Mostrar fotografía'
+                          : 'Ocultar fotografía',
+                    ),
+                    style: TextButton.styleFrom(
+                      foregroundColor: ocultaPrincipal
+                          ? Colors.amber.shade900
+                          : _grisTexto,
+                      textStyle: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+            ],
           ),
         ],
       ),
@@ -1657,11 +1829,14 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
   Widget _construirMiniaturaAlbum({
     required Key tileKey,
     required Key removeKey,
+    required Key visibilityKey,
     required double tamano,
     required Widget imagen,
     required String etiqueta,
     required bool esNueva,
+    required bool oculta,
     required VoidCallback onVerPrevia,
+    required VoidCallback onAlternarVisibilidad,
     required VoidCallback onRetirar,
   }) {
     final deshabilitado = _controlesEdicionBloqueados;
@@ -1683,15 +1858,50 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
-                    color: esNueva
-                        ? _rojoMarca.withValues(alpha: 0.45)
-                        : _bordeSuave,
+                    color: oculta
+                        ? Colors.amber.shade700
+                        : (esNueva
+                            ? _rojoMarca.withValues(alpha: 0.45)
+                            : _bordeSuave),
                     width: 1.2,
                   ),
                 ),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(11),
-                  child: imagen,
+                  child: oculta
+                      ? Opacity(opacity: 0.45, child: imagen)
+                      : imagen,
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            top: 4,
+            left: 4,
+            child: Tooltip(
+              message: oculta ? 'Mostrar fotografía' : 'Ocultar fotografía',
+              child: Material(
+                color: deshabilitado
+                    ? Colors.black.withValues(alpha: 0.30)
+                    : (oculta
+                        ? Colors.amber.shade800
+                        : Colors.black.withValues(alpha: 0.68)),
+                shape: const CircleBorder(),
+                child: InkWell(
+                  key: visibilityKey,
+                  customBorder: const CircleBorder(),
+                  onTap: deshabilitado ? null : onAlternarVisibilidad,
+                  child: SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: Icon(
+                      oculta
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 14,
+                      color: Colors.white,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -1720,6 +1930,32 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
               ),
             ),
           ),
+          if (oculta)
+            Positioned(
+              right: 5,
+              bottom: 5,
+              child: IgnorePointer(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.shade800,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: const Text(
+                    'Oculta',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w700,
+                      height: 1.1,
+                    ),
+                  ),
+                ),
+              ),
+            ),
           Positioned(
             top: 4,
             right: 4,
@@ -1748,6 +1984,29 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _badgeResumenFotografias(
+    String textoEtiqueta, {
+    required Color fondo,
+    required Color texto,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: fondo,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: _bordeSuave),
+      ),
+      child: Text(
+        textoEtiqueta,
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w700,
+          color: texto,
+        ),
       ),
     );
   }
@@ -1823,6 +2082,67 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
               height: 1.3,
             ),
           ),
+          const SizedBox(height: 8),
+          Wrap(
+            key: const ValueKey('resumen-visibilidad-fotografias'),
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              _badgeResumenFotografias(
+                'Total: $totalFotografiasProducto',
+                fondo: _rosaSuave,
+                texto: _negroElegante,
+              ),
+              _badgeResumenFotografias(
+                'Visibles: $totalFotografiasVisibles',
+                fondo: Colors.green.shade50,
+                texto: Colors.green.shade800,
+              ),
+              _badgeResumenFotografias(
+                'Ocultas: $totalFotografiasOcultas',
+                fondo: totalFotografiasOcultas > 0
+                    ? Colors.amber.shade50
+                    : Colors.grey.shade100,
+                texto: totalFotografiasOcultas > 0
+                    ? Colors.amber.shade900
+                    : _grisTexto,
+              ),
+            ],
+          ),
+          if (todasLasFotografiasOcultas) ...[
+            const SizedBox(height: 8),
+            Container(
+              key: const ValueKey('aviso-todas-fotografias-ocultas'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.amber.shade50,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.amber.shade300),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.visibility_off_outlined,
+                    size: 18,
+                    color: Colors.amber.shade900,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Todas las fotografías están ocultas. Cuando se habilite el filtrado público (Etapa 5C.4), este producto quedará fuera del catálogo hasta mostrar al menos una fotografía.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Colors.amber.shade900,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           if (total == 0)
             const Text(
@@ -1844,6 +2164,7 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
                       _construirMiniaturaAlbum(
                         tileKey: ValueKey('miniatura-existente-$i'),
                         removeKey: ValueKey('btn-retirar-existente-$i'),
+                        visibilityKey: ValueKey('btn-visibilidad-existente-$i'),
                         tamano: tamanoMiniatura,
                         imagen: Image.network(
                           _imagenesExistentes[i],
@@ -1870,11 +2191,16 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
                         ),
                         etiqueta: 'Guardada',
                         esNueva: false,
+                        oculta: esImagenExistenteOculta(_imagenesExistentes[i]),
                         onVerPrevia: () => _mostrarVistaPreviaImagen(
                           context,
                           url: _imagenesExistentes[i],
                           etiqueta: 'Guardada',
                         ),
+                        onAlternarVisibilidad: () =>
+                            alternarVisibilidadImagenExistente(
+                              _imagenesExistentes[i],
+                            ),
                         onRetirar: () =>
                             retirarImagenExistente(_imagenesExistentes[i]),
                       ),
@@ -1882,6 +2208,9 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
                       _construirMiniaturaAlbum(
                         tileKey: ValueKey('miniatura-nueva-${item.idLocal}'),
                         removeKey: ValueKey('btn-retirar-nueva-${item.idLocal}'),
+                        visibilityKey: ValueKey(
+                          'btn-visibilidad-nueva-${item.idLocal}',
+                        ),
                         tamano: tamanoMiniatura,
                         imagen: Image.memory(
                           item.bytes,
@@ -1893,11 +2222,14 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
                         ),
                         etiqueta: 'Nueva',
                         esNueva: true,
+                        oculta: esImagenNuevaOculta(item.idLocal),
                         onVerPrevia: () => _mostrarVistaPreviaImagen(
                           context,
                           bytes: item.bytes,
                           etiqueta: 'Nueva',
                         ),
+                        onAlternarVisibilidad: () =>
+                            alternarVisibilidadImagenNueva(item.idLocal),
                         onRetirar: () => retirarImagenNueva(item.idLocal),
                       ),
                   ],
