@@ -55,6 +55,7 @@ Future<void> _montar(
   Future<BannerConfig> Function()? cargarBanner,
   VideoPlayerController Function(Uri uri)? crearControladorVideo,
   Widget Function(VideoPlayerController controller)? construirVistaVideo,
+  Future<bool> Function(Uri url)? lanzarUrlWhatsApp,
   Size tamano = const Size(1400, 3200),
 }) async {
   tester.view.physicalSize = tamano;
@@ -70,6 +71,7 @@ Future<void> _montar(
         cargarBanner: cargarBanner ?? () async => BannerConfig.inicial(),
         crearControladorVideo: crearControladorVideo,
         construirVistaVideo: construirVistaVideo,
+        lanzarUrlWhatsApp: lanzarUrlWhatsApp,
       ),
     ),
   );
@@ -1398,6 +1400,362 @@ void main() {
       },
     );
   });
+
+  group(
+    'CatalogoPublicoView - Etapa 3C.2 variantes visuales en el carrito',
+    () {
+      const urlFoto1 =
+          'https://firebasestorage.googleapis.com/v0/b/accesorios-ayala.firebasestorage.app/o/productos%2Fp1%2Ffoto1.jpg?alt=media&token=AAA-111';
+      const urlFoto2 =
+          'https://firebasestorage.googleapis.com/v0/b/accesorios-ayala.firebasestorage.app/o/productos%2Fp1%2Ffoto2.png?alt=media&token=BBB-222&ref=a%2Fb';
+      const urlFoto3 =
+          'https://firebasestorage.googleapis.com/v0/b/accesorios-ayala.firebasestorage.app/o/productos%2Fp1%2Ffoto3.webp?alt=media&token=CCC-333';
+
+      Producto productoVariantes() => Producto(
+        id: 'p_var',
+        nombre: 'Pulsera Trenzada',
+        descripcion: 'Disponible en varios colores',
+        precio: 245.0,
+        imageUrl: urlFoto1,
+        imagenesAdicionales: const [urlFoto2, urlFoto3],
+      );
+
+      Future<void> abrirDetalleProducto(
+        WidgetTester tester,
+        String nombre,
+      ) async {
+        final scrollablePrincipal = find
+            .descendant(
+              of: find.byType(CustomScrollView),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await tester.scrollUntilVisible(
+          find.text(nombre),
+          250,
+          scrollable: scrollablePrincipal,
+        );
+        await tester.pump();
+        await tester.tap(find.text(nombre));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+      }
+
+      testWidgets(
+        'principal agregada desde tarjeta y desde detalle acumula en una misma línea y no modifica el Producto original',
+        (tester) async {
+          final original = productoVariantes();
+          await _montar(
+            tester,
+            () async => [original],
+            tamano: const Size(1280, 850),
+          );
+
+          // 1. Agregar desde tarjeta (foto principal).
+          final scrollablePrincipal = find
+              .descendant(
+                of: find.byType(CustomScrollView),
+                matching: find.byType(Scrollable),
+              )
+              .first;
+          await tester.scrollUntilVisible(
+            find.text('Pulsera Trenzada'),
+            250,
+            scrollable: scrollablePrincipal,
+          );
+          await tester.pump();
+          await tester.tap(find.byTooltip('Agregar al carrito').first);
+          await tester.pump();
+
+          // 2. Abrir detalle (foto 1 seleccionada inicialmente) y agregar nuevamente.
+          await abrirDetalleProducto(tester, 'Pulsera Trenzada');
+          expect(find.text('Seleccionada: Foto 1 de 3'), findsOneWidget);
+
+          await tester.tap(
+            find.descendant(
+              of: find.byType(Dialog),
+              matching: find.text('Agregar al carrito'),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 250));
+
+          // Abrir carrito: debe existir 1 sola línea con cantidad 2 y subtotal L. 490.00.
+          await tester.tap(find.text('Mi carrito'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 250));
+
+          expect(
+            find.byKey(const ValueKey('carrito-linea-p_var-0')),
+            findsOneWidget,
+          );
+          expect(find.text('Foto 1 de 3'), findsOneWidget);
+          expect(find.text('2 unidades agregadas'), findsOneWidget);
+          expect(find.text('Subtotal: L. 490.00'), findsOneWidget);
+
+          // Producto original intacto.
+          expect(original.id, 'p_var');
+          expect(original.imageUrl, urlFoto1);
+          expect(original.precio, 245.0);
+        },
+      );
+
+      testWidgets(
+        'fotografías 2 y 3 generan líneas independientes, repiten variante correctamente, manejan +/-/eliminar y generan WhatsApp con URLs y tokens intactos',
+        (tester) async {
+          Uri? uriWhatsAppCapturada;
+          final p = productoVariantes();
+
+          await _montar(
+            tester,
+            () async => [p],
+            tamano: const Size(1280, 850),
+            lanzarUrlWhatsApp: (uri) async {
+              uriWhatsAppCapturada = uri;
+              return true;
+            },
+          );
+
+          // Agregar Foto 2 (vía flecha siguiente).
+          await abrirDetalleProducto(tester, 'Pulsera Trenzada');
+          await tester.tap(
+            find.byKey(const ValueKey('carrusel-btn-siguiente')),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(find.text('Seleccionada: Foto 2 de 3'), findsOneWidget);
+
+          await tester.tap(
+            find.descendant(
+              of: find.byType(Dialog),
+              matching: find.text('Agregar al carrito'),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 250));
+
+          // Reabrir detalle: debe reiniciar en Foto 1; navegar a Foto 2 por miniatura y volver a agregar.
+          await abrirDetalleProducto(tester, 'Pulsera Trenzada');
+          expect(find.text('Seleccionada: Foto 1 de 3'), findsOneWidget);
+          await tester.tap(find.byKey(const ValueKey('carrusel-miniatura-1')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+          await tester.tap(
+            find.descendant(
+              of: find.byType(Dialog),
+              matching: find.text('Agregar al carrito'),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 250));
+
+          // Reabrir detalle y navegar a Foto 3 por gesto horizontal (drag hacia la izquierda x2).
+          await abrirDetalleProducto(tester, 'Pulsera Trenzada');
+          final pageViewFinder = find.byKey(
+            const ValueKey('carrusel-detalle-pageview'),
+          );
+          await tester.drag(pageViewFinder, const Offset(-400, 0));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+          await tester.drag(pageViewFinder, const Offset(-400, 0));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(find.text('Seleccionada: Foto 3 de 3'), findsOneWidget);
+          await tester.tap(
+            find.descendant(
+              of: find.byType(Dialog),
+              matching: find.text('Agregar al carrito'),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 250));
+
+          // Abrir carrito y verificar 2 líneas independientes con sus miniaturas y subtotales.
+          await tester.tap(find.text('Mi carrito'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 250));
+
+          final linea2 = find.byKey(const ValueKey('carrito-linea-p_var-1'));
+          final linea3 = find.byKey(const ValueKey('carrito-linea-p_var-2'));
+          expect(linea2, findsOneWidget);
+          expect(linea3, findsOneWidget);
+          expect(find.text('3 unidades agregadas'), findsOneWidget);
+          expect(find.text('Foto 2 de 3'), findsOneWidget);
+          expect(find.text('Foto 3 de 3'), findsOneWidget);
+          expect(find.text('Subtotal: L. 490.00'), findsOneWidget);
+          expect(find.text('Subtotal: L. 245.00'), findsOneWidget);
+          expect(find.text('L. 735.00'), findsOneWidget);
+
+          // Verificar que las miniaturas corresponden a urlFoto2 y urlFoto3.
+          final imgLinea2 = tester.widget<Image>(
+            find.descendant(of: linea2, matching: find.byType(Image)),
+          );
+          final imgLinea3 = tester.widget<Image>(
+            find.descendant(of: linea3, matching: find.byType(Image)),
+          );
+          expect((imgLinea2.image as NetworkImage).url, urlFoto2);
+          expect((imgLinea3.image as NetworkImage).url, urlFoto3);
+
+          // Enviar solicitud por WhatsApp y verificar codificación/decodificación exacta.
+          await tester.tap(find.text('Solicitar por WhatsApp'));
+          await tester.pump();
+
+          expect(uriWhatsAppCapturada, isNotNull);
+          expect(uriWhatsAppCapturada!.host, 'wa.me');
+          expect(uriWhatsAppCapturada!.path, '/50499127141');
+          final textoDecodificado = uriWhatsAppCapturada!.queryParameters['text']!;
+          expect(textoDecodificado, contains('• Pulsera Trenzada (Foto 2 de 3)'));
+          expect(textoDecodificado, contains('  Foto: $urlFoto2'));
+          expect(textoDecodificado, contains('• Pulsera Trenzada (Foto 3 de 3)'));
+          expect(textoDecodificado, contains('  Foto: $urlFoto3'));
+          expect(textoDecodificado, contains('Total estimado: L. 735.00'));
+
+          // Disminuir y eliminar Foto 3 no afecta a Foto 2.
+          await tester.tap(
+            find.descendant(of: linea3, matching: find.text('−')),
+          );
+          await tester.pump();
+          expect(linea3, findsNothing);
+          expect(linea2, findsOneWidget);
+          expect(find.text('2 unidades agregadas'), findsOneWidget);
+          expect(find.text('L. 490.00'), findsOneWidget);
+        },
+      );
+
+      testWidgets(
+        'bloquea temporalmente Agregar al carrito durante transición animada y soporta pulsaciones rápidas',
+        (tester) async {
+          await _montar(
+            tester,
+            () async => [productoVariantes()],
+            tamano: const Size(1280, 850),
+          );
+
+          await abrirDetalleProducto(tester, 'Pulsera Trenzada');
+
+          // Pulsaciones rápidas: foto 2 y luego foto 3 antes de terminar animación.
+          await tester.tap(find.byKey(const ValueKey('carrusel-miniatura-1')));
+          await tester.pump(const Duration(milliseconds: 30));
+
+          final botonAgregarFinder = find.ancestor(
+            of: find.descendant(
+              of: find.byType(Dialog),
+              matching: find.text('Agregar al carrito'),
+            ),
+            matching: find.bySubtype<ButtonStyleButton>(),
+          );
+          // Durante la transición, el botón Agregar al carrito está deshabilitado.
+          expect(
+            tester.widget<ButtonStyleButton>(botonAgregarFinder).onPressed,
+            isNull,
+          );
+
+          await tester.tap(find.byKey(const ValueKey('carrusel-miniatura-2')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
+
+          // Al finalizar, el botón vuelve a habilitarse con Foto 3 seleccionada.
+          expect(
+            tester.widget<ButtonStyleButton>(botonAgregarFinder).onPressed,
+            isNotNull,
+          );
+          expect(find.text('Seleccionada: Foto 3 de 3'), findsOneWidget);
+        },
+      );
+
+      testWidgets(
+        'productos sin fotos y de una sola foto funcionan sin etiqueta de variante, y el carrito multi-variante no hace overflow en 360x640',
+        (tester) async {
+          final sinFoto = Producto(
+            id: 'p_sin',
+            nombre: 'Caja Regalo',
+            descripcion: 'Sin foto',
+            precio: 120.0,
+            imageUrl: null,
+          );
+          final unaFoto = Producto(
+            id: 'p_una',
+            nombre: 'Dije Estrella',
+            descripcion: 'Una foto',
+            precio: 150.0,
+            imageUrl: urlFoto1,
+          );
+          final multi = productoVariantes();
+
+          await _montar(
+            tester,
+            () async => [sinFoto, unaFoto, multi],
+            tamano: const Size(360, 640),
+          );
+
+          // Agregar producto sin foto.
+          await abrirDetalleProducto(tester, 'Caja Regalo');
+          expect(
+            find.byKey(const ValueKey('detalle-foto-seleccionada')),
+            findsNothing,
+          );
+          await tester.tap(
+            find.descendant(
+              of: find.byType(Dialog),
+              matching: find.text('Agregar al carrito'),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 250));
+
+          // Agregar producto con 1 sola foto.
+          await abrirDetalleProducto(tester, 'Dije Estrella');
+          expect(
+            find.byKey(const ValueKey('detalle-foto-seleccionada')),
+            findsNothing,
+          );
+          await tester.tap(
+            find.descendant(
+              of: find.byType(Dialog),
+              matching: find.text('Agregar al carrito'),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 250));
+
+          // Agregar Foto 2 del producto multi-variante.
+          await abrirDetalleProducto(tester, 'Pulsera Trenzada');
+          await tester.tap(find.byKey(const ValueKey('carrusel-miniatura-1')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+          await tester.tap(
+            find.descendant(
+              of: find.byType(Dialog),
+              matching: find.text('Agregar al carrito'),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 250));
+
+          // Abrir carrito en móvil pequeño 360x640 sin overflow.
+          await tester.tap(find.text('Mi carrito'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 250));
+
+          expect(tester.takeException(), isNull);
+          expect(find.text('3 unidades agregadas'), findsOneWidget);
+          expect(find.text('L. 515.00'), findsOneWidget);
+          await tester.scrollUntilVisible(
+            find.text('Foto 2 de 3'),
+            150,
+            scrollable: find
+                .descendant(
+                  of: find.byType(ListView),
+                  matching: find.byType(Scrollable),
+                )
+                .last,
+          );
+          expect(find.text('Foto 2 de 3'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    },
+  );
 }
 
 class _FakeVideoPlayerController extends ValueNotifier<VideoPlayerValue>

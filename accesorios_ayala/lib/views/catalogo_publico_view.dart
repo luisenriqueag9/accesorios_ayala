@@ -71,6 +71,10 @@ class CatalogoPublicoView extends StatefulWidget {
   /// Inyección opcional para pruebas. Si es `null` se usa [VideoPlayer].
   final Widget Function(VideoPlayerController controller)? construirVistaVideo;
 
+  /// Inyección opcional para pruebas de envío por WhatsApp. Si es `null` se usa
+  /// [launchUrl] con [LaunchMode.externalApplication].
+  final Future<bool> Function(Uri url)? lanzarUrlWhatsApp;
+
   const CatalogoPublicoView({
     super.key,
     this.cargarProductos,
@@ -78,6 +82,7 @@ class CatalogoPublicoView extends StatefulWidget {
     this.cargarBanner,
     this.crearControladorVideo,
     this.construirVistaVideo,
+    this.lanzarUrlWhatsApp,
   });
 
   @override
@@ -133,23 +138,15 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
 
   bool get _hayProductosVisibles => _productos.any((p) => p.visibleCatalogo);
 
-  // Estado local en memoria para el carrito de compras (identificado por ID)
-  final Map<String, Producto> _productosCarrito = {};
-  final Map<String, int> _cantidadesCarrito = {};
+  // Estado local en memoria para el carrito de compras, identificado por
+  // (productoId, urlSeleccionadaNormalizada).
+  final Map<_ClaveLineaCarrito, _ItemCarritoCatalogo> _itemsCarrito = {};
 
   int get _totalUnidadesCarrito =>
-      _cantidadesCarrito.values.fold(0, (suma, cant) => suma + cant);
+      _itemsCarrito.values.fold(0, (suma, item) => suma + item.cantidad);
 
-  double get _totalPrecioCarrito {
-    double total = 0;
-    _cantidadesCarrito.forEach((id, cantidad) {
-      final producto = _productosCarrito[id];
-      if (producto != null && cantidad > 0) {
-        total += producto.precio * cantidad;
-      }
-    });
-    return total;
-  }
+  double get _totalPrecioCarrito =>
+      _itemsCarrito.values.fold(0.0, (suma, item) => suma + item.subtotal);
 
   @override
   void initState() {
@@ -509,7 +506,17 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
     );
   }
 
-  void _agregarAlCarrito(Producto producto) {
+  static String? _normalizarUrlVariante(String? url) {
+    final limpia = url?.trim();
+    if (limpia == null || limpia.isEmpty) return null;
+    return limpia;
+  }
+
+  void _agregarAlCarrito(
+    Producto producto, {
+    String? imagenSeleccionada,
+    int? indiceImagen,
+  }) {
     if (!mounted) return;
 
     final id = producto.id.trim();
@@ -544,12 +551,42 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
       return;
     }
 
+    final imagenesProducto = producto.todasLasImagenes;
+    final urlNormalizada = _normalizarUrlVariante(
+      imagenSeleccionada ??
+          (imagenesProducto.isNotEmpty ? imagenesProducto.first : null),
+    );
+    final int indiceResuelto;
+    if (indiceImagen != null &&
+        indiceImagen >= 0 &&
+        indiceImagen < imagenesProducto.length) {
+      indiceResuelto = indiceImagen;
+    } else if (urlNormalizada != null) {
+      final encontrado = imagenesProducto.indexOf(urlNormalizada);
+      indiceResuelto = encontrado >= 0 ? encontrado : 0;
+    } else {
+      indiceResuelto = 0;
+    }
+
+    final _ClaveLineaCarrito claveLinea = (id, urlNormalizada);
+
     setState(() {
-      _productosCarrito[id] = producto;
-      _cantidadesCarrito[id] = (_cantidadesCarrito[id] ?? 0) + 1;
+      final existente = _itemsCarrito[claveLinea];
+      if (existente != null) {
+        existente.cantidad += 1;
+      } else {
+        _itemsCarrito[claveLinea] = _ItemCarritoCatalogo(
+          claveLinea: claveLinea,
+          producto: producto,
+          imagenSeleccionada: urlNormalizada,
+          indiceImagen: indiceResuelto,
+          totalImagenesProducto: imagenesProducto.length,
+          cantidad: 1,
+        );
+      }
     });
 
-    final cantidadActual = _cantidadesCarrito[id]!;
+    final cantidadActual = _itemsCarrito[claveLinea]!.cantidad;
     final mensaje = cantidadActual > 1
         ? '"${producto.nombre}" se agregó al carrito ($cantidadActual unidades).'
         : '"${producto.nombre}" se agregó al carrito.';
@@ -582,20 +619,20 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
   }
 
   void _cambiarCantidadCarrito(
-    String id,
+    _ClaveLineaCarrito claveLinea,
     int delta,
     StateSetter setModalState,
   ) {
     if (!mounted) return;
-    final cantidadActual = _cantidadesCarrito[id] ?? 0;
-    final nuevaCantidad = cantidadActual + delta;
+    final item = _itemsCarrito[claveLinea];
+    if (item == null) return;
+    final nuevaCantidad = item.cantidad + delta;
 
     setState(() {
       if (nuevaCantidad <= 0) {
-        _cantidadesCarrito.remove(id);
-        _productosCarrito.remove(id);
+        _itemsCarrito.remove(claveLinea);
       } else {
-        _cantidadesCarrito[id] = nuevaCantidad;
+        item.cantidad = nuevaCantidad;
       }
     });
 
@@ -603,8 +640,8 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
   }
 
   String _construirMensajeWhatsApp() {
-    final idsProductos = _productosCarrito.keys
-        .where((id) => (_cantidadesCarrito[id] ?? 0) > 0)
+    final itemsActivos = _itemsCarrito.values
+        .where((item) => item.cantidad > 0)
         .toList();
 
     final buffer = StringBuffer();
@@ -613,19 +650,21 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
     );
     buffer.writeln();
 
-    for (final id in idsProductos) {
-      final producto = _productosCarrito[id]!;
-      final cantidad = _cantidadesCarrito[id] ?? 0;
-      final subtotal = producto.precio * cantidad;
+    for (final item in itemsActivos) {
+      final producto = item.producto;
+      final etiqueta = item.etiquetaFoto;
+      final encabezado = etiqueta != null
+          ? '• ${producto.nombre} ($etiqueta)'
+          : '• ${producto.nombre}';
 
-      buffer.writeln('• ${producto.nombre}');
-      buffer.writeln('  Cantidad: $cantidad');
+      buffer.writeln(encabezado);
+      buffer.writeln('  Cantidad: ${item.cantidad}');
       buffer.writeln(
         '  Precio unitario: L. ${producto.precio.toStringAsFixed(2)}',
       );
-      buffer.writeln('  Subtotal: L. ${subtotal.toStringAsFixed(2)}');
+      buffer.writeln('  Subtotal: L. ${item.subtotal.toStringAsFixed(2)}');
 
-      final urlFoto = producto.imageUrl?.trim();
+      final urlFoto = item.imagenSeleccionada;
       if (urlFoto != null && urlFoto.isNotEmpty) {
         final uriFoto = Uri.tryParse(urlFoto);
         final esUrlValida =
@@ -654,10 +693,9 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
     final url = Uri.https('wa.me', '/50499127141', {'text': mensaje});
 
     try {
-      final abierto = await launchUrl(
-        url,
-        mode: LaunchMode.externalApplication,
-      );
+      final abierto = await (widget.lanzarUrlWhatsApp != null
+          ? widget.lanzarUrlWhatsApp!(url)
+          : launchUrl(url, mode: LaunchMode.externalApplication));
 
       if (!abierto && mounted) {
         ScaffoldMessenger.of(context).clearSnackBars();
@@ -707,10 +745,10 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
         return StatefulBuilder(
           builder: (modalContext, setModalState) {
             final altoPantalla = MediaQuery.of(modalContext).size.height;
-            final idsProductos = _productosCarrito.keys
-                .where((id) => (_cantidadesCarrito[id] ?? 0) > 0)
+            final itemsActivos = _itemsCarrito.values
+                .where((item) => item.cantidad > 0)
                 .toList();
-            final estaVacio = idsProductos.isEmpty;
+            final estaVacio = itemsActivos.isEmpty;
 
             return Center(
               child: ConstrainedBox(
@@ -852,29 +890,25 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
                             Flexible(
                               child: ListView.separated(
                                 shrinkWrap: true,
-                                itemCount: idsProductos.length,
+                                itemCount: itemsActivos.length,
                                 separatorBuilder: (_, __) =>
                                     const SizedBox(height: 10),
                                 itemBuilder: (_, index) {
-                                  final id = idsProductos[index];
-                                  final producto = _productosCarrito[id]!;
-                                  final cantidad = _cantidadesCarrito[id] ?? 0;
-                                  final subtotal = producto.precio * cantidad;
+                                  final item = itemsActivos[index];
 
                                   return _construirItemCarrito(
-                                    producto: producto,
-                                    cantidad: cantidad,
-                                    subtotal: subtotal,
+                                    item: item,
                                     onDisminuir: () => _cambiarCantidadCarrito(
-                                      id,
+                                      item.claveLinea,
                                       -1,
                                       setModalState,
                                     ),
-                                    onIncrementar: () => _cambiarCantidadCarrito(
-                                      id,
-                                      1,
-                                      setModalState,
-                                    ),
+                                    onIncrementar: () =>
+                                        _cambiarCantidadCarrito(
+                                          item.claveLinea,
+                                          1,
+                                          setModalState,
+                                        ),
                                   );
                                 },
                               ),
@@ -894,34 +928,40 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceBetween,
                                 children: [
-                                  const Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        'Total del carrito',
-                                        style: TextStyle(
-                                          fontSize: 14.5,
-                                          fontWeight: FontWeight.w800,
-                                          color: _negroElegante,
+                                  const Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Total del carrito',
+                                          style: TextStyle(
+                                            fontSize: 14.5,
+                                            fontWeight: FontWeight.w800,
+                                            color: _negroElegante,
+                                          ),
                                         ),
-                                      ),
-                                      SizedBox(height: 2),
-                                      Text(
-                                        'Precios en Lempiras (L.)',
-                                        style: TextStyle(
-                                          fontSize: 11.5,
-                                          color: _grisTexto,
+                                        SizedBox(height: 2),
+                                        Text(
+                                          'Precios en Lempiras (L.)',
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: _grisTexto,
+                                          ),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
-                                  Text(
-                                    'L. ${_totalPrecioCarrito.toStringAsFixed(2)}',
-                                    style: const TextStyle(
-                                      fontSize: 21,
-                                      fontWeight: FontWeight.w900,
-                                      color: _rojoMarca,
+                                  const SizedBox(width: 10),
+                                  Flexible(
+                                    child: Text(
+                                      'L. ${_totalPrecioCarrito.toStringAsFixed(2)}',
+                                      textAlign: TextAlign.right,
+                                      style: const TextStyle(
+                                        fontSize: 21,
+                                        fontWeight: FontWeight.w900,
+                                        color: _rojoMarca,
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -997,13 +1037,17 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
   }
 
   Widget _construirItemCarrito({
-    required Producto producto,
-    required int cantidad,
-    required double subtotal,
+    required _ItemCarritoCatalogo item,
     required VoidCallback onDisminuir,
     required VoidCallback onIncrementar,
   }) {
+    final producto = item.producto;
+    final cantidad = item.cantidad;
+    final subtotal = item.subtotal;
+    final etiquetaFoto = item.etiquetaFoto;
+
     return Container(
+      key: ValueKey('carrito-linea-${producto.id}-${item.indiceImagen}'),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: _fondoPagina,
@@ -1018,8 +1062,8 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
             child: SizedBox(
               width: 64,
               height: 64,
-              child: _construirVisualProducto(
-                producto,
+              child: _construirImagenRedCatalogo(
+                url: item.imagenSeleccionada,
                 iconoSize: 26,
                 fit: BoxFit.cover,
               ),
@@ -1041,6 +1085,31 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
                     height: 1.2,
                   ),
                 ),
+                if (etiquetaFoto != null) ...[
+                  const SizedBox(height: 4),
+                  Container(
+                    key: ValueKey(
+                      'carrito-variante-${producto.id}-${item.indiceImagen}',
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _rosaClaro,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: _bordeSuave),
+                    ),
+                    child: Text(
+                      etiquetaFoto,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: _rojoMarca,
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 4),
                 Text(
                   'Precio unitario: L. ${producto.precio.toStringAsFixed(2)}',
@@ -1212,21 +1281,71 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
     );
   }
 
+  Widget _construirReferenciaFotoSeleccionada({
+    required int indiceSeleccionado,
+    required int totalImagenes,
+  }) {
+    return Container(
+      key: const ValueKey('detalle-foto-seleccionada'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: _negroSuperficie,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: _doradoElegante.withValues(alpha: 0.30),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.photo_library_outlined,
+            size: 14,
+            color: _doradoElegante,
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              'Seleccionada: Foto ${indiceSeleccionado + 1} de $totalImagenes',
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: _champan,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _construirBotonAgregarModal(
     BuildContext modalContext,
-    Producto producto,
-  ) {
+    Producto producto, {
+    String? imagenSeleccionada,
+    int indiceImagen = 0,
+    bool deshabilitado = false,
+  }) {
     return SizedBox(
       width: double.infinity,
       height: 48,
       child: ElevatedButton.icon(
-        onPressed: () {
-          Navigator.pop(modalContext);
-          _agregarAlCarrito(producto);
-        },
+        onPressed: deshabilitado
+            ? null
+            : () {
+                Navigator.pop(modalContext);
+                _agregarAlCarrito(
+                  producto,
+                  imagenSeleccionada: imagenSeleccionada,
+                  indiceImagen: indiceImagen,
+                );
+              },
         style: ElevatedButton.styleFrom(
           backgroundColor: _doradoElegante,
           foregroundColor: _negroPortada,
+          disabledBackgroundColor: _doradoElegante.withValues(alpha: 0.45),
+          disabledForegroundColor: _negroPortada.withValues(alpha: 0.65),
           elevation: 0,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
@@ -1259,216 +1378,294 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
             ? (tamanoPantalla.height * 0.25).clamp(135.0, 215.0)
             : (tamanoPantalla.height * 0.28).clamp(150.0, 230.0);
 
-        return Dialog(
-          backgroundColor: Colors.transparent,
-          insetPadding: EdgeInsets.symmetric(
-            horizontal: esEscritorio ? 32 : 16,
-            vertical: 20,
-          ),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: esEscritorio ? 850 : 480,
-              maxHeight: maxAltura,
-            ),
-            child: Container(
-              decoration: BoxDecoration(
-                color: _negroPortada,
-                borderRadius: BorderRadius.circular(24),
-                border: Border.all(
-                  color: _doradoElegante.withValues(alpha: 0.30),
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.55),
-                    blurRadius: 28,
-                    offset: const Offset(0, 12),
-                  ),
-                ],
+        var indiceSeleccionado = 0;
+        var transicionEnCurso = false;
+
+        return StatefulBuilder(
+          builder: (modalContext, setModalState) {
+            final urlSeleccionada =
+                (imagenesDetalle.isNotEmpty &&
+                    indiceSeleccionado >= 0 &&
+                    indiceSeleccionado < imagenesDetalle.length)
+                ? imagenesDetalle[indiceSeleccionado]
+                : null;
+
+            void manejarCambioImagen(int nuevoIndice) {
+              if (nuevoIndice == indiceSeleccionado) return;
+              setModalState(() {
+                indiceSeleccionado = nuevoIndice;
+              });
+            }
+
+            void manejarCambioTransicion(bool enTransicion) {
+              if (enTransicion == transicionEnCurso) return;
+              setModalState(() {
+                transicionEnCurso = enTransicion;
+              });
+            }
+
+            return Dialog(
+              backgroundColor: Colors.transparent,
+              insetPadding: EdgeInsets.symmetric(
+                horizontal: esEscritorio ? 32 : 16,
+                vertical: 20,
               ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(24),
-                child: esEscritorio
-                    ? SizedBox(
-                        height: altoEscritorio,
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Expanded(
-                              flex: 11,
-                              child: _CarruselImagenesDetalleProducto(
-                                key: ValueKey(
-                                  'carrusel-detalle-escritorio-${producto.id}',
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: esEscritorio ? 850 : 480,
+                  maxHeight: maxAltura,
+                ),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: _negroPortada,
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(
+                      color: _doradoElegante.withValues(alpha: 0.30),
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.55),
+                        blurRadius: 28,
+                        offset: const Offset(0, 12),
+                      ),
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(24),
+                    child: esEscritorio
+                        ? SizedBox(
+                            height: altoEscritorio,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(
+                                  flex: 11,
+                                  child: _CarruselImagenesDetalleProducto(
+                                    key: ValueKey(
+                                      'carrusel-detalle-escritorio-${producto.id}',
+                                    ),
+                                    imagenes: imagenesDetalle,
+                                    esEscritorio: true,
+                                    altoImagenMovil: altoImagenMovil,
+                                    onImagenCambiada: manejarCambioImagen,
+                                    onTransicionCambiada:
+                                        manejarCambioTransicion,
+                                  ),
                                 ),
-                                imagenes: imagenesDetalle,
-                                esEscritorio: true,
-                                altoImagenMovil: altoImagenMovil,
-                              ),
-                            ),
-                            Container(
-                              width: 1,
-                              color: _doradoElegante.withValues(alpha: 0.16),
-                            ),
-                            Expanded(
-                              flex: 12,
-                              child: Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  24,
-                                  18,
-                                  20,
-                                  22,
+                                Container(
+                                  width: 1,
+                                  color: _doradoElegante.withValues(
+                                    alpha: 0.16,
+                                  ),
                                 ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.spaceBetween,
+                                Expanded(
+                                  flex: 12,
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      24,
+                                      18,
+                                      20,
+                                      22,
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: [
-                                        _construirBadgeDisponibleModal(),
-                                        IconButton(
-                                          onPressed: () =>
-                                              Navigator.pop(modalContext),
-                                          icon: const Icon(Icons.close_rounded),
-                                          color: _champan,
-                                          tooltip: 'Cerrar',
+                                        Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            _construirBadgeDisponibleModal(),
+                                            IconButton(
+                                              onPressed: () =>
+                                                  Navigator.pop(modalContext),
+                                              icon: const Icon(
+                                                Icons.close_rounded,
+                                              ),
+                                              color: _champan,
+                                              tooltip: 'Cerrar',
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 10),
+                                        Text(
+                                          producto.nombre,
+                                          maxLines: 3,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 21,
+                                            fontWeight: FontWeight.w800,
+                                            color: _blanco,
+                                            height: 1.22,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 10),
+                                        _construirPrecioModal(producto),
+                                        const SizedBox(height: 14),
+                                        Divider(
+                                          color: _doradoElegante.withValues(
+                                            alpha: 0.18,
+                                          ),
+                                          height: 1,
+                                        ),
+                                        const SizedBox(height: 14),
+                                        const Text(
+                                          'Descripción del producto',
+                                          style: TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: _doradoElegante,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Expanded(
+                                          child: SingleChildScrollView(
+                                            child: Text(
+                                              producto.descripcion,
+                                              style: TextStyle(
+                                                fontSize: 14,
+                                                color: _champan.withValues(
+                                                  alpha: 0.88,
+                                                ),
+                                                height: 1.5,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        if (tieneMultiplesImagenes) ...[
+                                          const SizedBox(height: 10),
+                                          _construirReferenciaFotoSeleccionada(
+                                            indiceSeleccionado:
+                                                indiceSeleccionado,
+                                            totalImagenes:
+                                                imagenesDetalle.length,
+                                          ),
+                                        ],
+                                        const SizedBox(height: 12),
+                                        _construirBotonAgregarModal(
+                                          modalContext,
+                                          producto,
+                                          imagenSeleccionada: urlSeleccionada,
+                                          indiceImagen: indiceSeleccionado,
+                                          deshabilitado: transicionEnCurso,
                                         ),
                                       ],
                                     ),
-                                    const SizedBox(height: 10),
-                                    Text(
-                                      producto.nombre,
-                                      maxLines: 3,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 21,
-                                        fontWeight: FontWeight.w800,
-                                        color: _blanco,
-                                        height: 1.22,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 10),
-                                    _construirPrecioModal(producto),
-                                    const SizedBox(height: 14),
-                                    Divider(
-                                      color: _doradoElegante.withValues(
-                                        alpha: 0.18,
-                                      ),
-                                      height: 1,
-                                    ),
-                                    const SizedBox(height: 14),
-                                    const Text(
-                                      'Descripción del producto',
-                                      style: TextStyle(
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: _doradoElegante,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Expanded(
-                                      child: SingleChildScrollView(
-                                        child: Text(
-                                          producto.descripcion,
-                                          style: TextStyle(
-                                            fontSize: 14,
-                                            color: _champan.withValues(
-                                              alpha: 0.88,
-                                            ),
-                                            height: 1.5,
-                                          ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        : Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              _CarruselImagenesDetalleProducto(
+                                key: ValueKey(
+                                  'carrusel-detalle-movil-${producto.id}',
+                                ),
+                                imagenes: imagenesDetalle,
+                                esEscritorio: false,
+                                altoImagenMovil: altoImagenMovil,
+                                onCerrarMovil: () =>
+                                    Navigator.pop(modalContext),
+                                onImagenCambiada: manejarCambioImagen,
+                                onTransicionCambiada: manejarCambioTransicion,
+                              ),
+                              Flexible(
+                                child: SingleChildScrollView(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    18,
+                                    14,
+                                    18,
+                                    12,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      _construirBadgeDisponibleModal(),
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        producto.nombre,
+                                        style: const TextStyle(
+                                          fontSize: 19,
+                                          fontWeight: FontWeight.w800,
+                                          color: _blanco,
+                                          height: 1.22,
                                         ),
                                       ),
-                                    ),
-                                    const SizedBox(height: 16),
+                                      const SizedBox(height: 8),
+                                      _construirPrecioModal(
+                                        producto,
+                                        fontSize: 23,
+                                      ),
+                                      const SizedBox(height: 12),
+                                      Divider(
+                                        color: _doradoElegante.withValues(
+                                          alpha: 0.18,
+                                        ),
+                                        height: 1,
+                                      ),
+                                      const SizedBox(height: 12),
+                                      const Text(
+                                        'Descripción del producto',
+                                        style: TextStyle(
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: _doradoElegante,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        producto.descripcion,
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          color: _champan.withValues(
+                                            alpha: 0.88,
+                                          ),
+                                          height: 1.45,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  18,
+                                  6,
+                                  18,
+                                  18,
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if (tieneMultiplesImagenes) ...[
+                                      _construirReferenciaFotoSeleccionada(
+                                        indiceSeleccionado: indiceSeleccionado,
+                                        totalImagenes: imagenesDetalle.length,
+                                      ),
+                                      const SizedBox(height: 8),
+                                    ],
                                     _construirBotonAgregarModal(
                                       modalContext,
                                       producto,
+                                      imagenSeleccionada: urlSeleccionada,
+                                      indiceImagen: indiceSeleccionado,
+                                      deshabilitado: transicionEnCurso,
                                     ),
                                   ],
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
-                      )
-                    : Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _CarruselImagenesDetalleProducto(
-                            key: ValueKey(
-                              'carrusel-detalle-movil-${producto.id}',
-                            ),
-                            imagenes: imagenesDetalle,
-                            esEscritorio: false,
-                            altoImagenMovil: altoImagenMovil,
-                            onCerrarMovil: () => Navigator.pop(modalContext),
+                            ],
                           ),
-                          Flexible(
-                            child: SingleChildScrollView(
-                              padding: const EdgeInsets.fromLTRB(
-                                18,
-                                14,
-                                18,
-                                12,
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  _construirBadgeDisponibleModal(),
-                                  const SizedBox(height: 8),
-                                  Text(
-                                    producto.nombre,
-                                    style: const TextStyle(
-                                      fontSize: 19,
-                                      fontWeight: FontWeight.w800,
-                                      color: _blanco,
-                                      height: 1.22,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  _construirPrecioModal(producto, fontSize: 23),
-                                  const SizedBox(height: 12),
-                                  Divider(
-                                    color: _doradoElegante.withValues(
-                                      alpha: 0.18,
-                                    ),
-                                    height: 1,
-                                  ),
-                                  const SizedBox(height: 12),
-                                  const Text(
-                                    'Descripción del producto',
-                                    style: TextStyle(
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: _doradoElegante,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    producto.descripcion,
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      color: _champan.withValues(alpha: 0.88),
-                                      height: 1.45,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(18, 6, 18, 18),
-                            child: _construirBotonAgregarModal(
-                              modalContext,
-                              producto,
-                            ),
-                          ),
-                        ],
-                      ),
+                  ),
+                ),
               ),
-            ),
-          ),
+            );
+          },
         );
       },
     );
@@ -2927,11 +3124,39 @@ class _CarruselScrollBehavior extends MaterialScrollBehavior {
   };
 }
 
+typedef _ClaveLineaCarrito = (String productoId, String? imagenUrl);
+
+class _ItemCarritoCatalogo {
+  final _ClaveLineaCarrito claveLinea;
+  final Producto producto;
+  final String? imagenSeleccionada;
+  final int indiceImagen;
+  final int totalImagenesProducto;
+  int cantidad;
+
+  _ItemCarritoCatalogo({
+    required this.claveLinea,
+    required this.producto,
+    required this.imagenSeleccionada,
+    required this.indiceImagen,
+    required this.totalImagenesProducto,
+    this.cantidad = 1,
+  });
+
+  double get subtotal => producto.precio * cantidad;
+
+  String? get etiquetaFoto => totalImagenesProducto > 1
+      ? 'Foto ${indiceImagen + 1} de $totalImagenesProducto'
+      : null;
+}
+
 class _CarruselImagenesDetalleProducto extends StatefulWidget {
   final List<String> imagenes;
   final bool esEscritorio;
   final double altoImagenMovil;
   final VoidCallback? onCerrarMovil;
+  final ValueChanged<int>? onImagenCambiada;
+  final ValueChanged<bool>? onTransicionCambiada;
 
   const _CarruselImagenesDetalleProducto({
     super.key,
@@ -2939,6 +3164,8 @@ class _CarruselImagenesDetalleProducto extends StatefulWidget {
     required this.esEscritorio,
     required this.altoImagenMovil,
     this.onCerrarMovil,
+    this.onImagenCambiada,
+    this.onTransicionCambiada,
   });
 
   @override
@@ -2956,6 +3183,7 @@ class _CarruselImagenesDetalleProductoState
   PageController? _pageCtrl;
   ScrollController? _miniaturasCtrl;
   int _indiceActual = 0;
+  int _tokenAnimacion = 0;
 
   bool get _tieneMultiples => widget.imagenes.length > 1;
 
@@ -2983,9 +3211,14 @@ class _CarruselImagenesDetalleProductoState
     final controller = _pageCtrl;
     if (controller == null || !controller.hasClients) return;
 
+    _tokenAnimacion++;
+    final token = _tokenAnimacion;
+    widget.onTransicionCambiada?.call(true);
+
     setState(() {
       _indiceActual = destino;
     });
+    widget.onImagenCambiada?.call(destino);
     _asegurarMiniaturaVisible(destino);
 
     try {
@@ -2996,6 +3229,22 @@ class _CarruselImagenesDetalleProductoState
       );
     } catch (_) {
       // Ignora interrupciones seguras si el diálogo se cierra durante la animación.
+    } finally {
+      if (mounted && token == _tokenAnimacion) {
+        final paginaReal = controller.hasClients
+            ? (controller.page?.round() ?? _indiceActual).clamp(
+                0,
+                widget.imagenes.length - 1,
+              )
+            : _indiceActual;
+        if (paginaReal != _indiceActual) {
+          setState(() {
+            _indiceActual = paginaReal;
+          });
+        }
+        widget.onImagenCambiada?.call(_indiceActual);
+        widget.onTransicionCambiada?.call(false);
+      }
     }
   }
 
@@ -3198,6 +3447,7 @@ class _CarruselImagenesDetalleProductoState
           setState(() {
             _indiceActual = index;
           });
+          widget.onImagenCambiada?.call(index);
           _asegurarMiniaturaVisible(index);
         },
         itemBuilder: (context, index) {
