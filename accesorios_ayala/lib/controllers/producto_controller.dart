@@ -133,6 +133,49 @@ class ResultadoEliminacionProducto {
   bool get tieneLimpiezaPendiente => documentoEliminado && !limpiezaCompleta;
 }
 
+/// Resultado detallado de la limpieza definitiva de fotografías anteriores
+/// retiradas o reemplazadas durante la edición de un producto.
+class ResultadoLimpiezaFotografiasEdicion {
+  final String productoId;
+  final List<String> fotografiasEliminadas;
+  final List<String> fotografiasNoEncontradas;
+  final List<String> fotografiasConservadasCompartidas;
+  final List<String> fotografiasOmitidasSeguridad;
+  final List<String> fotografiasFallidas;
+  final List<String> advertencias;
+
+  ResultadoLimpiezaFotografiasEdicion({
+    required this.productoId,
+    List<String> fotografiasEliminadas = const [],
+    List<String> fotografiasNoEncontradas = const [],
+    List<String> fotografiasConservadasCompartidas = const [],
+    List<String> fotografiasOmitidasSeguridad = const [],
+    List<String> fotografiasFallidas = const [],
+    List<String> advertencias = const [],
+  }) : fotografiasEliminadas = List<String>.unmodifiable(fotografiasEliminadas),
+       fotografiasNoEncontradas = List<String>.unmodifiable(
+         fotografiasNoEncontradas,
+       ),
+       fotografiasConservadasCompartidas = List<String>.unmodifiable(
+         fotografiasConservadasCompartidas,
+       ),
+       fotografiasOmitidasSeguridad = List<String>.unmodifiable(
+         fotografiasOmitidasSeguridad,
+       ),
+       fotografiasFallidas = List<String>.unmodifiable(fotografiasFallidas),
+       advertencias = List<String>.unmodifiable(advertencias);
+
+  /// `true` cuando no quedaron fotografías fallidas, omitidas por seguridad ni
+  /// advertencias. Conservar archivos legítimamente compartidos o tolerar
+  /// `object-not-found` no se considera fallo.
+  bool get limpiezaCompleta =>
+      fotografiasFallidas.isEmpty &&
+      fotografiasOmitidasSeguridad.isEmpty &&
+      advertencias.isEmpty;
+
+  bool get tieneLimpiezaIncompleta => !limpiezaCompleta;
+}
+
 /// Dependencias inyectables para [ProductoController.eliminarProducto],
 /// permitiendo pruebas unitarias completas sin acceder a Firebase real.
 class EliminacionProductoDependencias {
@@ -273,6 +316,12 @@ class ProductoController {
         final snapshot = await _firestore
             .collection(collection)
             .get(const GetOptions(source: Source.server));
+        if (snapshot.metadata.isFromCache ||
+            snapshot.metadata.hasPendingWrites) {
+          throw StateError(
+            'La lectura de productos no proviene de una confirmación limpia del servidor.',
+          );
+        }
         return snapshot.docs
             .map((doc) => Producto.fromMap({'id': doc.id, ...doc.data()}))
             .toList();
@@ -565,5 +614,274 @@ class ProductoController {
     } finally {
       _eliminacionesEnCurso.remove(idLimpio);
     }
+  }
+
+  /// Elimina definitivamente de Firebase Storage las fotografías anteriores que
+  /// fueron retiradas o reemplazadas entre [productoOriginal] y
+  /// [productoGuardado], únicamente después de confirmar la escritura en
+  /// Firestore.
+  ///
+  /// Compara siempre `todasLasImagenes` (nunca `imagenesVisibles`), resuelve la
+  /// identidad física por `(bucket, fullPath)`, reconfirma desde `Source.server`
+  /// que ni el producto actual ni ningún otro producto referencien los archivos
+  /// y nunca lista ni borra carpetas completas.
+  ///
+  /// Nota de concurrencia: Firestore y Firebase Storage no ofrecen atomicidad
+  /// distribuida; existe una ventana mínima entre la lectura `Source.server` y
+  /// `delete()` en Storage.
+  static Future<ResultadoLimpiezaFotografiasEdicion>
+  limpiarFotografiasRetiradasEdicion({
+    required Producto productoOriginal,
+    required Producto productoGuardado,
+    EliminacionProductoDependencias? dependencias,
+  }) async {
+    final idOriginal = productoOriginal.id.trim();
+    final idGuardado = productoGuardado.id.trim();
+    if (!_esIdProductoValido(idOriginal) || idOriginal != idGuardado) {
+      throw ArgumentError(
+        'Los productos original y guardado deben compartir un identificador válido.',
+      );
+    }
+
+    // Comprobación rápida sobre el conjunto completo de URLs almacenadas.
+    // Cambios exclusivos de texto, precio, categorías o visibilidad retornan
+    // sin consultas adicionales ni operaciones en Storage.
+    final urlsOriginales = productoOriginal.todasLasImagenes.toSet();
+    final urlsGuardadas = productoGuardado.todasLasImagenes.toSet();
+    if (urlsOriginales.difference(urlsGuardadas).isEmpty) {
+      return ResultadoLimpiezaFotografiasEdicion(productoId: idOriginal);
+    }
+
+    final deps = dependencias ?? _dependenciasPorDefecto();
+    final bucketEsperado = deps.obtenerBucketEsperado().trim();
+    final omitidasSeguridad = <String>[];
+    final advertencias = <String>[];
+
+    // 1. Resolver identidad física de las fotografías conservadas.
+    final refsGuardadas = <ReferenciaStorageProducto>{};
+    var guardadasAmbiguas = false;
+    for (final url in productoGuardado.todasLasImagenes) {
+      try {
+        refsGuardadas.add(deps.resolverReferenciaDesdeUrl(url));
+      } catch (_) {
+        guardadasAmbiguas = true;
+      }
+    }
+
+    // 2. Resolver identidad física de las fotografías originales y filtrar candidatas.
+    final candidatas = <ReferenciaStorageProducto>{};
+    for (final url in productoOriginal.todasLasImagenes) {
+      try {
+        final ref = deps.resolverReferenciaDesdeUrl(url);
+        if (refsGuardadas.contains(ref)) {
+          continue;
+        }
+        final esValida = _esReferenciaValidaParaProducto(
+          ref: ref,
+          bucketEsperado: bucketEsperado,
+          productoId: idOriginal,
+          permitirRutaLegadaRaiz: true,
+        );
+        if (esValida) {
+          candidatas.add(ref);
+        } else {
+          omitidasSeguridad.add(ref.fullPath);
+          advertencias.add(
+            'Se omitió una referencia fuera del bucket o carpeta permitida (${ref.fullPath}).',
+          );
+        }
+      } catch (_) {
+        omitidasSeguridad.add('url-no-resoluble');
+        advertencias.add(
+          'Se omitió una URL anterior que no pudo resolverse en Firebase Storage.',
+        );
+      }
+    }
+
+    if (candidatas.isEmpty) {
+      return ResultadoLimpiezaFotografiasEdicion(
+        productoId: idOriginal,
+        fotografiasOmitidasSeguridad: omitidasSeguridad,
+        advertencias: advertencias,
+      );
+    }
+
+    if (guardadasAmbiguas) {
+      for (final ref in candidatas) {
+        omitidasSeguridad.add(ref.fullPath);
+      }
+      advertencias.add(
+        'No se pudieron resolver todas las fotografías conservadas; se omitió la limpieza por seguridad.',
+      );
+      return ResultadoLimpiezaFotografiasEdicion(
+        productoId: idOriginal,
+        fotografiasOmitidasSeguridad: omitidasSeguridad,
+        advertencias: advertencias,
+      );
+    }
+
+    final conservadasCompartidas = <String>[];
+    final candidatasTrasProductoActual = <ReferenciaStorageProducto>[];
+
+    // 3. Reconfirmar el producto actual desde Source.server (sin caché ni escrituras pendientes).
+    try {
+      final lecturaActual = await deps.obtenerProductoServidor(idOriginal);
+      if (!lecturaActual.esConfirmacionConfiable ||
+          lecturaActual.producto == null ||
+          lecturaActual.producto!.id.trim() != idOriginal) {
+        for (final ref in candidatas) {
+          omitidasSeguridad.add(ref.fullPath);
+        }
+        advertencias.add(
+          'No se obtuvo una lectura confiable del producto en el servidor; se omitió la limpieza en Storage.',
+        );
+        return ResultadoLimpiezaFotografiasEdicion(
+          productoId: idOriginal,
+          fotografiasOmitidasSeguridad: omitidasSeguridad,
+          advertencias: advertencias,
+        );
+      }
+
+      final refsActualesServidor = <ReferenciaStorageProducto>{};
+      var actualAmbiguo = false;
+      for (final url in lecturaActual.producto!.todasLasImagenes) {
+        try {
+          refsActualesServidor.add(deps.resolverReferenciaDesdeUrl(url));
+        } catch (_) {
+          actualAmbiguo = true;
+        }
+      }
+
+      if (actualAmbiguo) {
+        for (final ref in candidatas) {
+          if (refsActualesServidor.contains(ref)) {
+            conservadasCompartidas.add(ref.fullPath);
+          } else {
+            omitidasSeguridad.add(ref.fullPath);
+          }
+        }
+        advertencias.add(
+          'El producto actual en el servidor contiene una referencia ambigua; se omitió la limpieza por seguridad.',
+        );
+        return ResultadoLimpiezaFotografiasEdicion(
+          productoId: idOriginal,
+          fotografiasConservadasCompartidas: conservadasCompartidas,
+          fotografiasOmitidasSeguridad: omitidasSeguridad,
+          advertencias: advertencias,
+        );
+      }
+
+      for (final ref in candidatas) {
+        if (refsActualesServidor.contains(ref)) {
+          conservadasCompartidas.add(ref.fullPath);
+        } else {
+          candidatasTrasProductoActual.add(ref);
+        }
+      }
+    } catch (_) {
+      for (final ref in candidatas) {
+        omitidasSeguridad.add(ref.fullPath);
+      }
+      advertencias.add(
+        'No se pudo verificar el estado actual del producto en el servidor; se omitió la limpieza por seguridad.',
+      );
+      return ResultadoLimpiezaFotografiasEdicion(
+        productoId: idOriginal,
+        fotografiasOmitidasSeguridad: omitidasSeguridad,
+        advertencias: advertencias,
+      );
+    }
+
+    if (candidatasTrasProductoActual.isEmpty) {
+      return ResultadoLimpiezaFotografiasEdicion(
+        productoId: idOriginal,
+        fotografiasConservadasCompartidas: conservadasCompartidas,
+        fotografiasOmitidasSeguridad: omitidasSeguridad,
+        advertencias: advertencias,
+      );
+    }
+
+    // 4. Verificar en toda la colección desde servidor (incluyendo nuevamente
+    //    el producto actual para reducir la ventana de concurrencia).
+    final segurasParaEliminar = <ReferenciaStorageProducto>[];
+    try {
+      final todosLosProductos = await deps.obtenerTodosLosProductosServidor();
+      final refsEnColeccion = <ReferenciaStorageProducto>{};
+      var hayAmbiguaEnColeccion = false;
+
+      for (final prod in todosLosProductos) {
+        for (final otraUrl in prod.todasLasImagenes) {
+          try {
+            refsEnColeccion.add(deps.resolverReferenciaDesdeUrl(otraUrl));
+          } catch (_) {
+            hayAmbiguaEnColeccion = true;
+          }
+        }
+      }
+
+      if (hayAmbiguaEnColeccion) {
+        for (final ref in candidatasTrasProductoActual) {
+          if (refsEnColeccion.contains(ref)) {
+            conservadasCompartidas.add(ref.fullPath);
+          } else {
+            omitidasSeguridad.add(ref.fullPath);
+          }
+        }
+        advertencias.add(
+          'Se detectó una referencia ambigua al verificar la colección de productos; se omitió la limpieza en Storage por seguridad.',
+        );
+      } else {
+        for (final ref in candidatasTrasProductoActual) {
+          if (refsEnColeccion.contains(ref)) {
+            conservadasCompartidas.add(ref.fullPath);
+          } else {
+            segurasParaEliminar.add(ref);
+          }
+        }
+      }
+    } catch (_) {
+      for (final ref in candidatasTrasProductoActual) {
+        omitidasSeguridad.add(ref.fullPath);
+      }
+      advertencias.add(
+        'No se pudo verificar si otros productos comparten fotografías; se omitió la limpieza por seguridad.',
+      );
+    }
+
+    // 5. Eliminar individualmente las referencias seguras.
+    final eliminadas = <String>[];
+    final noEncontradas = <String>[];
+    final fallidas = <String>[];
+
+    for (final ref in segurasParaEliminar) {
+      try {
+        await deps.eliminarArchivoStorage(ref);
+        eliminadas.add(ref.fullPath);
+      } on FirebaseException catch (e) {
+        if (e.code == 'object-not-found') {
+          noEncontradas.add(ref.fullPath);
+        } else {
+          fallidas.add(ref.fullPath);
+          debugPrint(
+            'Advertencia: producto $idOriginal guardado, pero falló la limpieza de ${ref.fullPath} en Storage: [${e.code}]',
+          );
+        }
+      } catch (_) {
+        fallidas.add(ref.fullPath);
+        debugPrint(
+          'Advertencia: producto $idOriginal guardado, pero ocurrió un error al limpiar ${ref.fullPath} en Storage.',
+        );
+      }
+    }
+
+    return ResultadoLimpiezaFotografiasEdicion(
+      productoId: idOriginal,
+      fotografiasEliminadas: eliminadas,
+      fotografiasNoEncontradas: noEncontradas,
+      fotografiasConservadasCompartidas: conservadasCompartidas,
+      fotografiasOmitidasSeguridad: omitidasSeguridad,
+      fotografiasFallidas: fallidas,
+      advertencias: advertencias,
+    );
   }
 }

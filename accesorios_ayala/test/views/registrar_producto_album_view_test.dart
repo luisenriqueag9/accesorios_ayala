@@ -105,6 +105,11 @@ Future<({_ArnesAlbum arnes, RegistrarProductoViewState state})> _montarFormulari
   onSubirBytesStorageConRuta,
   Future<String> Function(String ruta)? onObtenerUrlStoragePorRuta,
   Future<void> Function(String ruta)? onEliminarRutaStorage,
+  Future<ResultadoLimpiezaFotografiasEdicion> Function({
+    required Producto productoOriginal,
+    required Producto productoGuardado,
+  })?
+  onLimpiarFotografiasRetiradas,
 }) async {
   tester.view.physicalSize = tamanoPantalla;
   tester.view.devicePixelRatio = 1.0;
@@ -167,6 +172,12 @@ Future<({_ArnesAlbum arnes, RegistrarProductoViewState state})> _montarFormulari
             obtenerUrlStoragePorRuta: onObtenerUrlStoragePorRuta,
             eliminarRutaStorage: onEliminarRutaStorage,
             obtenerProductoServidor: onObtenerProductoServidor,
+            limpiarFotografiasRetiradas:
+                onLimpiarFotografiasRetiradas ??
+                ({required productoOriginal, required productoGuardado}) async =>
+                    ResultadoLimpiezaFotografiasEdicion(
+                      productoId: productoGuardado.id,
+                    ),
           ),
         ),
       ),
@@ -3089,6 +3100,284 @@ void main() {
           ctx.state.alternarVisibilidadImagenPrincipal();
           expect(ctx.state.imagenPrincipalOculta, isFalse);
           expect(tester.takeException(), isNull);
+        },
+      );
+    },
+  );
+
+  group(
+    'RegistrarProductoView - Etapa 5D.2 limpieza definitiva post-confirmación en guardar()',
+    () {
+      const urlP = 'https://storage.test/productos/p5d2/principal.jpg';
+      const urlA1 = 'https://storage.test/productos/p5d2/ad1.png';
+      const urlA2 = 'https://storage.test/productos/p5d2/ad2.webp';
+
+      testWidgets(
+        'ejecuta limpieza tras confirmación directa y tras escritura inicialmente incierta confirmada, y bloquea guardado duplicado durante la limpieza',
+        (tester) async {
+          // 1) Confirmación directa con Completer para comprobar bloqueo y progreso durante limpieza.
+          final completerLimpieza =
+              Completer<ResultadoLimpiezaFotografiasEdicion>();
+          var llamadasLimpieza = 0;
+          var llamadasGuardar = 0;
+          var llamadasOnGuardado = 0;
+          Producto? originalRecibido;
+          Producto? guardadoRecibido;
+
+          final producto = Producto(
+            id: 'p5d2',
+            nombre: 'Pulsera',
+            descripcion: 'Desc',
+            precio: 200.0,
+            imageUrl: urlP,
+            imagenesAdicionales: const [urlA1, urlA2],
+          );
+
+          final ctx1 = await _montarFormulario(
+            tester,
+            producto: producto,
+            usarSubirImagenPrincipalLegacy: false,
+            onGuardado: () => llamadasOnGuardado++,
+            onGuardarProducto: (_) async => llamadasGuardar++,
+            onLimpiarFotografiasRetiradas: ({
+              required productoOriginal,
+              required productoGuardado,
+            }) {
+              llamadasLimpieza++;
+              originalRecibido = productoOriginal;
+              guardadoRecibido = productoGuardado;
+              return completerLimpieza.future;
+            },
+          );
+
+          ctx1.state.retirarImagenExistente(urlA1);
+          await tester.pump();
+
+          final tareaGuardar = ctx1.state.guardar();
+          try {
+            await tester.pump();
+
+            expect(llamadasGuardar, 1);
+            expect(llamadasLimpieza, 1);
+            expect(ctx1.state.guardadoConfirmado, isTrue);
+            expect(
+              ctx1.state.mensajeProgresoGuardado,
+              'Limpiando fotografías anteriores...',
+            );
+
+            // Segundo intento de guardar queda bloqueado durante la limpieza.
+            await ctx1.state.guardar();
+            expect(llamadasGuardar, 1);
+            expect(llamadasLimpieza, 1);
+          } finally {
+            if (!completerLimpieza.isCompleted) {
+              completerLimpieza.complete(
+                ResultadoLimpiezaFotografiasEdicion(
+                  productoId: 'p5d2',
+                  fotografiasEliminadas: const ['productos/p5d2/ad1.png'],
+                ),
+              );
+            }
+          }
+          await tareaGuardar;
+          await tester.pump();
+
+          expect(originalRecibido?.todasLasImagenes, [urlP, urlA1, urlA2]);
+          expect(guardadoRecibido?.todasLasImagenes, [urlP, urlA2]);
+          expect(llamadasOnGuardado, 1);
+
+          // 2) Escritura inicialmente incierta pero confirmada en servidor -> sí ejecuta limpieza.
+          var limpiezaTrasIncierta = 0;
+          Producto? ultimoIntentado;
+          final ctx2 = await _montarFormulario(
+            tester,
+            producto: producto,
+            usarSubirImagenPrincipalLegacy: false,
+            onGuardarProducto: (p) async {
+              ultimoIntentado = p;
+              throw Exception('timeout ambiguo');
+            },
+            onObtenerProductoServidor: (_) async => LecturaProductoServidor(
+              producto: ultimoIntentado,
+              existe: true,
+            ),
+            onLimpiarFotografiasRetiradas: ({
+              required productoOriginal,
+              required productoGuardado,
+            }) async {
+              limpiezaTrasIncierta++;
+              return ResultadoLimpiezaFotografiasEdicion(productoId: 'p5d2');
+            },
+          );
+
+          ctx2.state.retirarImagenExistente(urlA2);
+          await tester.pump();
+          await ctx2.state.guardar();
+          await tester.pump();
+
+          expect(limpiezaTrasIncierta, 1);
+        },
+      );
+
+      testWidgets(
+        'NO ejecuta limpieza ante cancelación, fallo de subida, escritura incierta o cambio exclusivo de visibilidad / foto nueva retirada antes de guardar',
+        (tester) async {
+          var llamadasLimpieza = 0;
+          final producto = Producto(
+            id: 'p5d2-no',
+            nombre: 'Collar',
+            descripcion: 'Desc',
+            precio: 180.0,
+            imageUrl: urlP,
+            imagenesAdicionales: const [urlA1],
+          );
+
+          // 1) Cambio exclusivo de visibilidad + foto nueva retirada antes de guardar -> 0 limpiezas.
+          final ctx1 = await _montarFormulario(
+            tester,
+            producto: producto,
+            usarSubirImagenPrincipalLegacy: false,
+            onPickMulti: () async => <XFile>[
+              _xFileDeBytes(_pngValido, name: 'temp.png'),
+            ],
+            onGuardarProducto: (_) async {},
+            onLimpiarFotografiasRetiradas: ({
+              required productoOriginal,
+              required productoGuardado,
+            }) async {
+              llamadasLimpieza++;
+              return ResultadoLimpiezaFotografiasEdicion(productoId: 'p5d2-no');
+            },
+          );
+
+          ctx1.state.alternarVisibilidadImagenExistente(urlA1);
+          await tester.runAsync(
+            () => ctx1.state.seleccionarImagenesAdicionales(),
+          );
+          final idTemp = ctx1.state.imagenesNuevasAlbum.single.idLocal;
+          ctx1.state.retirarImagenNueva(idTemp);
+          await tester.pump();
+
+          await tester.runAsync(() => ctx1.state.guardar());
+          await tester.pump();
+          expect(llamadasLimpieza, 0);
+
+          // 2) Fallo de subida -> 0 limpiezas definitivas.
+          final ctx2 = await _montarFormulario(
+            tester,
+            producto: producto,
+            usarSubirImagenPrincipalLegacy: false,
+            onPickSingle: () async =>
+                _xFileDeBytes(_pngValido, name: 'nueva.png'),
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {
+              throw Exception('fallo subida');
+            },
+            onEliminarRutaStorage: (_) async {},
+            onLimpiarFotografiasRetiradas: ({
+              required productoOriginal,
+              required productoGuardado,
+            }) async {
+              llamadasLimpieza++;
+              return ResultadoLimpiezaFotografiasEdicion(productoId: 'p5d2-no');
+            },
+          );
+
+          await tester.runAsync(() => ctx2.state.seleccionarImagen());
+          await tester.runAsync(() => ctx2.state.guardar());
+          await tester.pump();
+          expect(llamadasLimpieza, 0);
+
+          // 3) Escritura incierta sin confirmar -> 0 limpiezas definitivas.
+          final ctx3 = await _montarFormulario(
+            tester,
+            producto: producto,
+            usarSubirImagenPrincipalLegacy: false,
+            onGuardarProducto: (_) async => throw Exception('red caída'),
+            onObtenerProductoServidor: (_) async =>
+                throw Exception('sin servidor'),
+            onLimpiarFotografiasRetiradas: ({
+              required productoOriginal,
+              required productoGuardado,
+            }) async {
+              llamadasLimpieza++;
+              return ResultadoLimpiezaFotografiasEdicion(productoId: 'p5d2-no');
+            },
+          );
+
+          ctx3.state.retirarImagenExistente(urlA1);
+          await tester.runAsync(() => ctx3.state.guardar());
+          await tester.pump();
+          expect(llamadasLimpieza, 0);
+          expect(ctx3.state.escrituraInciertaActiva, isTrue);
+        },
+      );
+
+      testWidgets(
+        'fallo parcial de limpieza no revierte guardado ni borra fotografías nuevas y muestra el aviso administrativo',
+        (tester) async {
+          final rutasEliminadasCompensatorias = <String>[];
+          var llamadasOnGuardado = 0;
+
+          final producto = Producto(
+            id: 'p5d2-err',
+            nombre: 'Arete',
+            descripcion: 'Desc',
+            precio: 120.0,
+            imageUrl: urlP,
+            imagenesAdicionales: const [urlA1],
+          );
+
+          final ctx = await _montarFormulario(
+            tester,
+            producto: producto,
+            usarSubirImagenPrincipalLegacy: false,
+            onGuardado: () => llamadasOnGuardado++,
+            onPickMulti: () async => <XFile>[
+              _xFileDeBytes(_webpValido, name: 'nueva.webp'),
+            ],
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {},
+            onObtenerUrlStoragePorRuta: (ruta) async =>
+                'https://storage.test/$ruta',
+            onEliminarRutaStorage: (ruta) async =>
+                rutasEliminadasCompensatorias.add(ruta),
+            onGuardarProducto: (_) async {},
+            onLimpiarFotografiasRetiradas: ({
+              required productoOriginal,
+              required productoGuardado,
+            }) async {
+              return ResultadoLimpiezaFotografiasEdicion(
+                productoId: 'p5d2-err',
+                fotografiasFallidas: const ['productos/p5d2-err/ad1.png'],
+              );
+            },
+          );
+
+          ctx.state.retirarImagenExistente(urlA1);
+          await tester.runAsync(
+            () => ctx.state.seleccionarImagenesAdicionales(),
+          );
+          await tester.pump();
+
+          await tester.runAsync(() => ctx.state.guardar());
+          await tester.pump();
+
+          expect(ctx.state.guardadoConfirmado, isTrue);
+          expect(llamadasOnGuardado, 1);
+          expect(rutasEliminadasCompensatorias, isEmpty);
+          expect(
+            find.text(
+              'El producto se guardó correctamente, pero quedó pendiente la limpieza de algunas fotografías anteriores.',
+            ),
+            findsOneWidget,
+          );
         },
       );
     },

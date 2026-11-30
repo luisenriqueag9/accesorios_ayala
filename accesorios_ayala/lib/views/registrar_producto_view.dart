@@ -259,6 +259,15 @@ class RegistrarProductoView extends StatefulWidget {
   final Future<LecturaProductoServidor> Function(String id)?
   obtenerProductoServidor;
 
+  /// Inyección opcional para pruebas de limpieza definitiva de fotografías
+  /// anteriores retiradas o reemplazadas tras confirmar la edición.
+  /// Si es `null` se usa [ProductoController.limpiarFotografiasRetiradasEdicion].
+  final Future<ResultadoLimpiezaFotografiasEdicion> Function({
+    required Producto productoOriginal,
+    required Producto productoGuardado,
+  })?
+  limpiarFotografiasRetiradas;
+
   const RegistrarProductoView({
     super.key,
     this.producto,
@@ -274,6 +283,7 @@ class RegistrarProductoView extends StatefulWidget {
     this.obtenerUrlStoragePorRuta,
     this.eliminarRutaStorage,
     this.obtenerProductoServidor,
+    this.limpiarFotografiasRetiradas,
   });
 
   @override
@@ -1292,6 +1302,7 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
     }
 
     final productoId = _idProductoOperacion;
+    final productoOriginalSnapshot = widget.producto;
     final principalBytesSnapshot = imagenBytes;
     final principalExtSnapshot = _imagenPrincipalExtension ?? 'jpg';
     final principalMimeSnapshot = _imagenPrincipalMimeType ?? 'image/jpeg';
@@ -1456,30 +1467,104 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
         return;
       }
 
+      // Fase 2.5: Limpieza definitiva de fotografías anteriores retiradas o
+      // reemplazadas, únicamente tras confirmar Firestore y sin depender de mounted.
+      _establecerGuardadoConfirmado(true);
+      final messenger = mounted ? ScaffoldMessenger.maybeOf(context) : null;
+
+      var limpiezaAnteriorIncompleta = false;
+      final hayFotosAnterioresRetiradas =
+          productoOriginalSnapshot != null &&
+          productoOriginalSnapshot.todasLasImagenes
+              .toSet()
+              .difference(producto.todasLasImagenes.toSet())
+              .isNotEmpty;
+
+      if (hayFotosAnterioresRetiradas) {
+        _actualizarProgresoGuardado('Limpiando fotografías anteriores...');
+        try {
+          final resultadoLimpieza = widget.limpiarFotografiasRetiradas != null
+              ? await widget.limpiarFotografiasRetiradas!(
+                  productoOriginal: productoOriginalSnapshot,
+                  productoGuardado: producto,
+                )
+              : await ProductoController.limpiarFotografiasRetiradasEdicion(
+                  productoOriginal: productoOriginalSnapshot,
+                  productoGuardado: producto,
+                );
+          if (resultadoLimpieza.tieneLimpiezaIncompleta) {
+            limpiezaAnteriorIncompleta = true;
+            if (resultadoLimpieza.fotografiasFallidas.isNotEmpty) {
+              debugPrint(
+                'Advertencia: limpieza fallida tras editar $productoId: ${resultadoLimpieza.fotografiasFallidas.join(', ')}',
+              );
+            }
+            if (resultadoLimpieza.fotografiasOmitidasSeguridad.isNotEmpty) {
+              debugPrint(
+                'Advertencia: limpieza omitida por seguridad tras editar $productoId: ${resultadoLimpieza.fotografiasOmitidasSeguridad.join(', ')}',
+              );
+            }
+          }
+        } catch (e) {
+          limpiezaAnteriorIncompleta = true;
+          debugPrint(
+            'Advertencia: el producto $productoId se guardó, pero falló la limpieza de fotografías anteriores (${e.runtimeType}).',
+          );
+        }
+      }
+
       // Fase 3: Actualización de interfaz, navegación y callback onGuardado.
       // Separada del bloque de persistencia para que un error de UI jamás
       // marque la escritura confirmada como incierta ni repita el guardado.
-      _establecerGuardadoConfirmado(true);
-      if (!mounted) return;
-
-      try {
-        if (widget.integrado) {
-          widget.onGuardado?.call();
-        } else {
-          Navigator.pop(context, true);
+      var falloActualizacionUi = false;
+      if (mounted) {
+        try {
+          if (widget.integrado) {
+            widget.onGuardado?.call();
+          } else {
+            Navigator.pop(context, true);
+          }
+        } catch (e) {
+          falloActualizacionUi = true;
+          debugPrint(
+            'Advertencia: el producto $productoId se guardó correctamente, pero falló la actualización de la pantalla: $e',
+          );
         }
-        if (mounted) {
+      }
+
+      if (messenger != null && messenger.mounted) {
+        if (falloActualizacionUi && limpiezaAnteriorIncompleta) {
+          messenger.clearSnackBars();
+          messenger.showSnackBar(
+            const SnackBar(
+              content: Text(
+                'El producto se guardó correctamente, pero no se pudo actualizar la pantalla y quedó pendiente la limpieza de algunas fotografías anteriores.',
+              ),
+              duration: Duration(seconds: 6),
+            ),
+          );
+        } else if (falloActualizacionUi) {
+          messenger.clearSnackBars();
+          messenger.showSnackBar(
+            const SnackBar(
+              content: Text(
+                'El producto fue guardado correctamente, pero no se pudo actualizar la pantalla. Vuelve al listado para ver los cambios.',
+              ),
+            ),
+          );
+        } else if (limpiezaAnteriorIncompleta) {
+          messenger.clearSnackBars();
+          messenger.showSnackBar(
+            const SnackBar(
+              content: Text(
+                'El producto se guardó correctamente, pero quedó pendiente la limpieza de algunas fotografías anteriores.',
+              ),
+              duration: Duration(seconds: 6),
+            ),
+          );
+        } else if (mounted) {
           _mostrarMensaje('Producto guardado correctamente.');
         }
-      } catch (e) {
-        debugPrint(
-          'Advertencia: el producto $productoId se guardó correctamente, pero falló la actualización de la pantalla: $e',
-        );
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).clearSnackBars();
-        _mostrarMensaje(
-          'El producto fue guardado correctamente, pero no se pudo actualizar la pantalla. Vuelve al listado para ver los cambios.',
-        );
       }
     } finally {
       if (mounted) {
