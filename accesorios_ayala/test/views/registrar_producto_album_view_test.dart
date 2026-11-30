@@ -2838,6 +2838,12 @@ void main() {
             find.byKey(const ValueKey('aviso-todas-fotografias-ocultas')),
             findsOneWidget,
           );
+          expect(
+            find.text(
+              'Todas las fotografías están ocultas. Este producto no aparecerá en el catálogo hasta que habilites al menos una fotografía.',
+            ),
+            findsOneWidget,
+          );
 
           // Agregar 3 nuevas (llegando al límite de 5 adicionales = 6 totales contando ocultas).
           await tester.runAsync(

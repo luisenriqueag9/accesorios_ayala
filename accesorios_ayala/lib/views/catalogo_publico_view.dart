@@ -12,11 +12,89 @@ import '../models/categoria.dart';
 import '../models/producto.dart';
 import '../utils/descargar_imagen_catalogo.dart';
 
+/// Indica si un producto debe mostrarse en el catálogo público: requiere
+/// `visibleCatalogo == true` y no tener todas sus fotografías ocultas.
+/// Los productos que nunca tuvieron fotografías conservan su visibilidad actual.
+bool productoVisibleEnCatalogoPublico(Producto producto) {
+  return producto.visibleCatalogo && !producto.tieneTodasLasImagenesOcultas;
+}
+
+/// Resuelve y valida la variante fotográfica antes de agregarla al carrito
+/// público, garantizando que nunca se acepte ni sustituya silenciosamente una
+/// fotografía oculta o ajena al conjunto visible del producto.
+({
+  bool valido,
+  String? urlNormalizada,
+  int indiceResuelto,
+  int totalVisibles,
+})
+resolverVarianteCarritoCatalogo(
+  Producto producto, {
+  String? imagenSeleccionada,
+  int? indiceImagen,
+}) {
+  if (producto.tieneTodasLasImagenesOcultas) {
+    return (
+      valido: false,
+      urlNormalizada: null,
+      indiceResuelto: 0,
+      totalVisibles: 0,
+    );
+  }
+
+  final imagenesVisibles = producto.imagenesVisibles;
+
+  if (imagenSeleccionada != null) {
+    final limpia = imagenSeleccionada.trim();
+    if (limpia.isEmpty || !imagenesVisibles.contains(limpia)) {
+      return (
+        valido: false,
+        urlNormalizada: null,
+        indiceResuelto: 0,
+        totalVisibles: imagenesVisibles.length,
+      );
+    }
+    final indiceExacto = imagenesVisibles.indexOf(limpia);
+    return (
+      valido: true,
+      urlNormalizada: limpia,
+      indiceResuelto: indiceExacto,
+      totalVisibles: imagenesVisibles.length,
+    );
+  }
+
+  if (imagenesVisibles.isEmpty) {
+    return (
+      valido: true,
+      urlNormalizada: null,
+      indiceResuelto: 0,
+      totalVisibles: 0,
+    );
+  }
+
+  final int indiceResuelto;
+  if (indiceImagen != null &&
+      indiceImagen >= 0 &&
+      indiceImagen < imagenesVisibles.length) {
+    indiceResuelto = indiceImagen;
+  } else {
+    indiceResuelto = 0;
+  }
+
+  return (
+    valido: true,
+    urlNormalizada: imagenesVisibles[indiceResuelto],
+    indiceResuelto: indiceResuelto,
+    totalVisibles: imagenesVisibles.length,
+  );
+}
+
 /// Devuelve los productos que deben mostrarse en el catálogo público:
-/// solo los que tienen `visibleCatalogo == true`, filtrados opcionalmente por
-/// [categoriaId] y, si [consulta] no está vacía, cuyo nombre o descripción la
-/// contengan (sin distinguir mayúsculas). Conserva el orden original, no
-/// duplica productos y no modifica la lista recibida.
+/// solo los que tienen `visibleCatalogo == true` y no tienen todas sus
+/// fotografías ocultas, filtrados opcionalmente por [categoriaId] y, si
+/// [consulta] no está vacía, cuyo nombre o descripción la contengan (sin
+/// distinguir mayúsculas). Conserva el orden original, no duplica productos y
+/// no modifica la lista recibida.
 List<Producto> filtrarProductosCatalogo(
   List<Producto> productos,
   String consulta, {
@@ -27,7 +105,7 @@ List<Producto> filtrarProductosCatalogo(
   final tieneCategoria = categoria != null && categoria.isNotEmpty;
 
   return productos.where((p) {
-    if (!p.visibleCatalogo) return false;
+    if (!productoVisibleEnCatalogoPublico(p)) return false;
     if (tieneCategoria && !p.categoriaIds.contains(categoria)) return false;
     if (texto.isEmpty) return true;
     return p.nombre.toLowerCase().contains(texto) ||
@@ -147,7 +225,8 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
     'videosBannerDispuestos',
   );
 
-  bool get _hayProductosVisibles => _productos.any((p) => p.visibleCatalogo);
+  bool get _hayProductosVisibles =>
+      _productos.any(productoVisibleEnCatalogoPublico);
 
   // Estado local en memoria para el carrito de compras, identificado por
   // (productoId, urlSeleccionadaNormalizada).
@@ -569,22 +648,40 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
       return;
     }
 
-    final imagenesProducto = producto.todasLasImagenes;
-    final urlNormalizada = _normalizarUrlVariante(
-      imagenSeleccionada ??
-          (imagenesProducto.isNotEmpty ? imagenesProducto.first : null),
+    final resolucion = resolverVarianteCarritoCatalogo(
+      producto,
+      imagenSeleccionada: imagenSeleccionada,
+      indiceImagen: indiceImagen,
     );
-    final int indiceResuelto;
-    if (indiceImagen != null &&
-        indiceImagen >= 0 &&
-        indiceImagen < imagenesProducto.length) {
-      indiceResuelto = indiceImagen;
-    } else if (urlNormalizada != null) {
-      final encontrado = imagenesProducto.indexOf(urlNormalizada);
-      indiceResuelto = encontrado >= 0 ? encontrado : 0;
-    } else {
-      indiceResuelto = 0;
+    if (!resolucion.valido) {
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: _rojoMarca,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          content: const Row(
+            children: [
+              Icon(Icons.error_outline_rounded, color: _blanco, size: 20),
+              SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'La fotografía seleccionada no está disponible actualmente.',
+                  style: TextStyle(color: _blanco, fontSize: 13.5),
+                ),
+              ),
+            ],
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      return;
     }
+
+    final urlNormalizada = _normalizarUrlVariante(resolucion.urlNormalizada);
+    final indiceResuelto = resolucion.indiceResuelto;
 
     final _ClaveLineaCarrito claveLinea = (id, urlNormalizada);
 
@@ -598,7 +695,7 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
           producto: producto,
           imagenSeleccionada: urlNormalizada,
           indiceImagen: indiceResuelto,
-          totalImagenesProducto: imagenesProducto.length,
+          totalImagenesProducto: resolucion.totalVisibles,
           cantidad: 1,
         );
       }
@@ -1536,7 +1633,7 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
         final esEscritorio = tamanoPantalla.width >= 760;
         final maxAltura = tamanoPantalla.height * 0.85;
         final altoEscritorio = maxAltura < 520.0 ? maxAltura : 520.0;
-        final imagenesDetalle = producto.todasLasImagenes;
+        final imagenesDetalle = producto.imagenesVisibles;
         final tieneMultiplesImagenes = imagenesDetalle.length > 1;
         final altoImagenMovil = tieneMultiplesImagenes
             ? (tamanoPantalla.height * 0.25).clamp(135.0, 215.0)
@@ -2658,7 +2755,7 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
     BoxFit fit = BoxFit.cover,
   }) {
     return _construirImagenRedCatalogo(
-      url: producto.imageUrl,
+      url: producto.imagenPortadaPublica,
       iconoSize: iconoSize,
       fit: fit,
     );

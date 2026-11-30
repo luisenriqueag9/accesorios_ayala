@@ -2131,7 +2131,7 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Todas las fotografías están ocultas. Cuando se habilite el filtrado público (Etapa 5C.4), este producto quedará fuera del catálogo hasta mostrar al menos una fotografía.',
+                      'Todas las fotografías están ocultas. Este producto no aparecerá en el catálogo hasta que habilites al menos una fotografía.',
                       style: TextStyle(
                         fontSize: 12,
                         color: Colors.amber.shade900,

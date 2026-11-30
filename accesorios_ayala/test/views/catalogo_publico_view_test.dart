@@ -2136,6 +2136,330 @@ void main() {
       },
     );
   });
+
+  group('CatalogoPublicoView - Etapa 5C.4 visibilidad individual en el catálogo público', () {
+    const url1 =
+        'https://firebasestorage.googleapis.com/v0/b/demo.appspot.com/o/productos%2Fp5c4%2Ff1.jpg?alt=media&token=T1';
+    const url2 =
+        'https://firebasestorage.googleapis.com/v0/b/demo.appspot.com/o/productos%2Fp5c4%2Ff2.png?alt=media&token=T2';
+    const url3 =
+        'https://firebasestorage.googleapis.com/v0/b/demo.appspot.com/o/productos%2Fp5c4%2Ff3.webp?alt=media&token=T3';
+    const url4 =
+        'https://firebasestorage.googleapis.com/v0/b/demo.appspot.com/o/productos%2Fp5c4%2Ff4.jpg?alt=media&token=T4';
+
+    test(
+      'filtrarProductosCatalogo y resolverVarianteCarritoCatalogo respetan visibilidad individual, búsquedas, categorías y rechazan variantes ocultas sin sustituirlas',
+      () {
+        final antiguo = Producto.fromMap({
+          'id': 'p_ant',
+          'nombre': 'Pulsera Clásica',
+          'descripcion': 'Sin campo ocultas',
+          'precio': 180.0,
+          'imageUrl': url1,
+          'categoriaIds': ['c1'],
+        });
+        final parcialmenteOculto = Producto(
+          id: 'p_parc',
+          nombre: 'Pulsera Colores',
+          descripcion: 'Varios tonos',
+          precio: 245.0,
+          imageUrl: url1,
+          imagenesAdicionales: const [url2, url3, url4],
+          imagenesOcultas: const [url1, url3],
+          categoriaIds: const ['c1'],
+        );
+        final todasOcultas = Producto(
+          id: 'p_all_hid',
+          nombre: 'Pulsera Agotada',
+          descripcion: 'Todos los colores ocultos',
+          precio: 245.0,
+          imageUrl: url1,
+          imagenesAdicionales: const [url2],
+          imagenesOcultas: const [url1, url2],
+          visibleCatalogo: true,
+          categoriaIds: const ['c1'],
+        );
+        final sinFotos = Producto(
+          id: 'p_sin',
+          nombre: 'Caja Regalo',
+          descripcion: 'Sin fotografías',
+          precio: 90.0,
+          imageUrl: null,
+          categoriaIds: const ['c1'],
+        );
+        final ocultoGeneral = Producto(
+          id: 'p_vis_false',
+          nombre: 'Pulsera Oculta General',
+          descripcion: 'No visible',
+          precio: 200.0,
+          imageUrl: url1,
+          visibleCatalogo: false,
+          categoriaIds: const ['c1'],
+        );
+
+        final filtrados = filtrarProductosCatalogo(
+          [antiguo, parcialmenteOculto, todasOcultas, sinFotos, ocultoGeneral],
+          '',
+          categoriaId: 'c1',
+        );
+        expect(filtrados.map((p) => p.id), ['p_ant', 'p_parc', 'p_sin']);
+
+        // Búsqueda también excluye el producto con todas sus fotos ocultas.
+        final busqueda = filtrarProductosCatalogo(
+          [parcialmenteOculto, todasOcultas],
+          'Pulsera',
+        );
+        expect(busqueda.map((p) => p.id), ['p_parc']);
+
+        // Reactivación de una foto hace que reaparezca.
+        final reactivado = Producto(
+          id: 'p_all_hid',
+          nombre: 'Pulsera Agotada',
+          descripcion: 'Todos los colores ocultos',
+          precio: 245.0,
+          imageUrl: url1,
+          imagenesAdicionales: const [url2],
+          imagenesOcultas: const [url1],
+          visibleCatalogo: true,
+          categoriaIds: const ['c1'],
+        );
+        expect(
+          filtrarProductosCatalogo([reactivado], 'Agotada').map((p) => p.id),
+          ['p_all_hid'],
+        );
+
+        // Rechazo estricto de variante oculta sin sustitución silenciosa.
+        final rechazoOculta = resolverVarianteCarritoCatalogo(
+          parcialmenteOculto,
+          imagenSeleccionada: url1,
+        );
+        expect(rechazoOculta.valido, isFalse);
+        expect(rechazoOculta.urlNormalizada, isNull);
+
+        // Rechazo de producto con todas las fotografías ocultas.
+        final rechazoTodasOcultas = resolverVarianteCarritoCatalogo(
+          todasOcultas,
+        );
+        expect(rechazoTodasOcultas.valido, isFalse);
+
+        // Agregar desde tarjeta usa primera visible (url2) y detalle usa visible seleccionada (url4).
+        final desdeTarjeta = resolverVarianteCarritoCatalogo(
+          parcialmenteOculto,
+        );
+        expect(desdeTarjeta.valido, isTrue);
+        expect(desdeTarjeta.urlNormalizada, url2);
+        expect(desdeTarjeta.indiceResuelto, 0);
+        expect(desdeTarjeta.totalVisibles, 2);
+
+        final desdeDetalle = resolverVarianteCarritoCatalogo(
+          parcialmenteOculto,
+          imagenSeleccionada: url4,
+        );
+        expect(desdeDetalle.valido, isTrue);
+        expect(desdeDetalle.urlNormalizada, url4);
+        expect(desdeDetalle.indiceResuelto, 1);
+        expect(desdeDetalle.totalVisibles, 2);
+      },
+    );
+
+    testWidgets(
+      'usa portada alternativa al ocultar la principal, filtra carrusel/miniaturas/contador, agrega variantes visibles al carrito/WhatsApp y descarga solo visibles',
+      (tester) async {
+        final parcial = Producto(
+          id: 'p_5c4',
+          nombre: 'Pulsera Colores',
+          descripcion: 'Colores disponibles',
+          precio: 250.0,
+          imageUrl: url1,
+          imagenesAdicionales: const [url2, url3, url4],
+          imagenesOcultas: const [url1, url3],
+        );
+        final unaVisible = Producto(
+          id: 'p_una_vis',
+          nombre: 'Dije Único',
+          descripcion: 'Solo 1 color activo',
+          precio: 160.0,
+          imageUrl: url1,
+          imagenesAdicionales: const [url2],
+          imagenesOcultas: const [url1],
+        );
+        final todasOcultas = Producto(
+          id: 'p_oculto_todo',
+          nombre: 'Anillo Agotado',
+          descripcion: 'No debe mostrarse',
+          precio: 300.0,
+          imageUrl: url1,
+          imagenesOcultas: const [url1],
+        );
+
+        Uri? uriWhatsApp;
+        final descargas = <({String? url, int indice})>[];
+
+        await _montar(
+          tester,
+          () async => [parcial, unaVisible, todasOcultas],
+          tamano: const Size(1280, 850),
+          lanzarUrlWhatsApp: (uri) async {
+            uriWhatsApp = uri;
+            return true;
+          },
+          descargarFotografia: ({
+            required producto,
+            required urlSeleccionada,
+            required indiceFoto,
+          }) async {
+            descargas.add((url: urlSeleccionada, indice: indiceFoto));
+            return const ResultadoDescargaImagen(
+              nombreArchivo: 'accesorios_ayala_pulsera_colores_foto_02.jpg',
+              mimeType: 'image/jpeg',
+              tamanoBytes: 128,
+            );
+          },
+        );
+
+        // El producto con todas las fotos ocultas NO aparece en el catálogo.
+        expect(find.text('Anillo Agotado'), findsNothing);
+        expect(find.text('Pulsera Colores'), findsOneWidget);
+        expect(find.text('Dije Único'), findsOneWidget);
+
+        // Portada de la tarjeta de Pulsera Colores debe usar url2 (primera visible).
+        final scrollablePrincipal = find
+            .descendant(
+              of: find.byType(CustomScrollView),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await tester.scrollUntilVisible(
+          find.text('Pulsera Colores'),
+          250,
+          scrollable: scrollablePrincipal,
+        );
+        await tester.pump();
+
+        // Agregar desde tarjeta -> agrega primera visible (url2).
+        await tester.tap(find.byTooltip('Agregar al carrito').first);
+        await tester.pump();
+
+        // Abrir detalle de Pulsera Colores: solo 2 fotos visibles (url2 y url4).
+        await tester.tap(find.text('Pulsera Colores'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        expect(find.text('1 / 2'), findsOneWidget);
+        expect(find.text('Seleccionada: Foto 1 de 2'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('carrusel-miniatura-0')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('carrusel-miniatura-1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('carrusel-miniatura-2')),
+          findsNothing,
+        );
+
+        // Navegar a la 2da visible (url4), descargarla y agregarla al carrito.
+        await tester.tap(find.byKey(const ValueKey('carrusel-miniatura-1')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('Seleccionada: Foto 2 de 2'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('btn-descargar-foto-modal')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(descargas.single, (url: url4, indice: 1));
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(Dialog),
+            matching: find.text('Agregar al carrito'),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        // Producto con una única foto visible no muestra controles de carrusel.
+        await tester.scrollUntilVisible(
+          find.text('Dije Único'),
+          250,
+          scrollable: scrollablePrincipal,
+        );
+        await tester.pump();
+        await tester.tap(find.text('Dije Único'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(
+          find.byKey(const ValueKey('carrusel-detalle-contador')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('carrusel-detalle-miniaturas')),
+          findsNothing,
+        );
+        await tester.tap(find.byTooltip('Cerrar'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        // Verificar carrito y WhatsApp con las 2 líneas visibles (url2 y url4) y cero URLs ocultas.
+        await tester.tap(find.text('Mi carrito'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.text('2 unidades agregadas'), findsOneWidget);
+        expect(find.text('Foto 1 de 2'), findsOneWidget);
+        expect(find.text('Foto 2 de 2'), findsOneWidget);
+
+        await tester.tap(find.text('Solicitar por WhatsApp'));
+        await tester.pump();
+        final texto = uriWhatsApp!.queryParameters['text']!;
+        expect(texto, contains('Foto: $url2'));
+        expect(texto, contains('Foto: $url4'));
+        expect(texto, isNot(contains(url1)));
+        expect(texto, isNot(contains(url3)));
+      },
+    );
+
+    testWidgets(
+      'mantiene diseño adaptable sin overflow en 360x640 con fotografías parcialmente ocultas',
+      (tester) async {
+        final parcial = Producto(
+          id: 'p_mob',
+          nombre: 'Pulsera Móvil',
+          descripcion: 'Con colores ocultos',
+          precio: 199.0,
+          imageUrl: url1,
+          imagenesAdicionales: const [url2, url3],
+          imagenesOcultas: const [url1],
+        );
+
+        await _montar(
+          tester,
+          () async => [parcial],
+          tamano: const Size(360, 640),
+        );
+
+        final scrollablePrincipal = find
+            .descendant(
+              of: find.byType(CustomScrollView),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await tester.scrollUntilVisible(
+          find.text('Pulsera Móvil'),
+          250,
+          scrollable: scrollablePrincipal,
+        );
+        await tester.pump();
+        await tester.tap(find.text('Pulsera Móvil'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        expect(find.text('1 / 2'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
 }
 
 class _FakeVideoPlayerController extends ValueNotifier<VideoPlayerValue>

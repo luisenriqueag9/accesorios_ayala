@@ -529,5 +529,64 @@ void main() {
         expect(clienteCors.cerrado, isTrue);
       },
     );
+
+    test(
+      'Etapa 5C.4: rechaza descarga de fotografía oculta sin iniciar solicitud HTTP y permite descargar fotografía visible',
+      () async {
+        var solicitudesHttp = 0;
+        final producto = Producto(
+          id: 'p-vis-dl',
+          nombre: 'Pulsera Colores',
+          descripcion: 'Desc',
+          precio: 245.0,
+          imageUrl: urlJpegConToken,
+          imagenesAdicionales: const [urlPngConToken, urlWebpConToken],
+          imagenesOcultas: const [urlPngConToken],
+        );
+
+        await expectLater(
+          descargarFotografiaProducto(
+            producto: producto,
+            urlSeleccionada: urlPngConToken,
+            indiceFoto: 1,
+            crearClienteHttp: () {
+              solicitudesHttp++;
+              return _FakeHttpClient(
+                (_) async => http.StreamedResponse(const Stream.empty(), 200),
+              );
+            },
+          ),
+          throwsA(
+            isA<ExcepcionDescargaImagen>().having(
+              (e) => e.codigo,
+              'codigo',
+              CodigoErrorDescargaImagen.urlNoPerteneceAlProducto,
+            ),
+          ),
+        );
+        expect(solicitudesHttp, 0);
+
+        // Fotografía visible del mismo producto sí descarga normalmente.
+        final resultado = await descargarFotografiaProducto(
+          producto: producto,
+          urlSeleccionada: urlWebpConToken,
+          indiceFoto: 1,
+          entornoHttps: true,
+          crearClienteHttp: () => _FakeHttpClient(
+            (_) async => http.StreamedResponse(
+              Stream.value(_bytesWebp()),
+              200,
+              contentLength: _bytesWebp().length,
+              headers: {'content-type': 'image/webp'},
+            ),
+          ),
+          dispararDescarga: (_, __, ___) async {},
+        );
+        expect(
+          resultado.nombreArchivo,
+          'accesorios_ayala_pulsera_colores_foto_02.webp',
+        );
+      },
+    );
   });
 }

@@ -280,7 +280,7 @@ bool _esContentTypeCoherente({
   return mimeHeader == mimePorFirma;
 }
 
-/// Valida que [urlSeleccionada] pertenezca a `producto.todasLasImagenes`, sea
+/// Valida que [urlSeleccionada] pertenezca a `producto.imagenesVisibles`, sea
 /// una URL `http`/`https` válida y no use `http` inseguro cuando la app corre
 /// en HTTPS, conservando intactos parámetros, mayúsculas y tokens.
 Uri validarUrlFotografiaProducto({
@@ -296,11 +296,13 @@ Uri validarUrlFotografiaProducto({
     );
   }
 
-  final perteneceAlProducto = producto.todasLasImagenes.contains(urlLimpia);
-  if (!perteneceAlProducto) {
+  final perteneceAlProductoVisible = producto.imagenesVisibles.contains(
+    urlLimpia,
+  );
+  if (!perteneceAlProductoVisible) {
     throw const ExcepcionDescargaImagen(
       CodigoErrorDescargaImagen.urlNoPerteneceAlProducto,
-      'La fotografía solicitada no corresponde al producto seleccionado.',
+      'La fotografía solicitada no está disponible para descargar.',
     );
   }
 
