@@ -1125,6 +1125,12 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
     )) {
       return false;
     }
+    if (!_listasIgualesEnOrden(
+      remoto.imagenesOcultas,
+      esperado.imagenesOcultas,
+    )) {
+      return false;
+    }
     if (!_listasIgualesEnOrden(remoto.categoriaIds, esperado.categoriaIds)) {
       return false;
     }
@@ -1209,6 +1215,9 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
     final principalMimeSnapshot = _imagenPrincipalMimeType ?? 'image/jpeg';
     final categoriasSnapshot = _categoriasSeleccionadas.toList();
     final visibleCatalogoSnapshot = widget.producto?.visibleCatalogo ?? true;
+    final imagenesOcultasSnapshot = List<String>.of(
+      widget.producto?.imagenesOcultas ?? const <String>[],
+    );
 
     final requiereSubidaSeguraPrincipal =
         principalBytesSnapshot != null && widget.subirImagenPrincipal == null;
@@ -1306,6 +1315,7 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
           ...existentesSnapshot,
           ...urlsAdicionalesSubidas,
         ],
+        imagenesOcultas: imagenesOcultasSnapshot,
         visibleCatalogo: visibleCatalogoSnapshot,
         categoriaIds: categoriasSnapshot,
       );

@@ -96,6 +96,7 @@ void main() {
         'precio': 290.5,
         'imageUrl': 'https://ejemplo.com/placa.jpg',
         'imagenesAdicionales': <String>[],
+        'imagenesOcultas': <String>[],
         'visibleCatalogo': false,
         'categoriaIds': <String>[],
       });
@@ -185,6 +186,7 @@ void main() {
         'precio': 410.0,
         'imageUrl': 'https://ejemplo.com/collar.jpg',
         'imagenesAdicionales': <String>[],
+        'imagenesOcultas': <String>[],
         'visibleCatalogo': false,
         'categoriaIds': ['idCollares', 'idMama'],
       });
@@ -398,6 +400,7 @@ void main() {
           'https://ejemplo.com/azul.jpg',
           'https://ejemplo.com/roja.jpg',
         ],
+        'imagenesOcultas': <String>[],
         'visibleCatalogo': false,
         'categoriaIds': ['idPulseras', 'idRegalos'],
       });
@@ -454,6 +457,155 @@ void main() {
         'https://ejemplo.com/azul.jpg',
         'https://ejemplo.com/roja.jpg',
       ]);
+    });
+  });
+
+  group('Producto.imagenesOcultas y visibilidad individual (Etapa 5C.2)', () {
+    const url1 =
+        'https://firebasestorage.googleapis.com/v0/b/demo.appspot.com/o/productos%2Fp1%2Ff1.jpg?alt=media&token=AbC-1';
+    const url2 =
+        'https://firebasestorage.googleapis.com/v0/b/demo.appspot.com/o/productos%2Fp1%2Ff2.png?alt=media&token=DeF-2';
+    const url3 =
+        'https://firebasestorage.googleapis.com/v0/b/demo.appspot.com/o/productos%2Fp1%2Ff3.webp?alt=media&token=GhI-3';
+
+    Map<String, dynamic> base([Map<String, dynamic> extra = const {}]) => {
+      'id': 'prod-vis',
+      'nombre': 'Pulsera Trenzada',
+      'descripcion': 'Colores variados',
+      'precio': 245.0,
+      'imageUrl': url1,
+      'imagenesAdicionales': [url2, url3],
+      'visibleCatalogo': true,
+      ...extra,
+    };
+
+    test('documentos antiguos sin imagenesOcultas mantienen todas visibles', () {
+      final producto = Producto.fromMap(base());
+
+      expect(producto.imagenesOcultas, isEmpty);
+      expect(producto.todasLasImagenes, [url1, url2, url3]);
+      expect(producto.imagenesVisibles, [url1, url2, url3]);
+      expect(producto.imagenPortadaPublica, url1);
+      expect(producto.tieneTodasLasImagenesOcultas, isFalse);
+      expect(producto.esImagenOculta(url1), isFalse);
+    });
+
+    test('campo imagenesOcultas null o tipo inválido produce lista vacía', () {
+      for (final valor in [null, url1, 42, true, {'url': url1}]) {
+        final producto = Producto.fromMap(base({'imagenesOcultas': valor}));
+        expect(producto.imagenesOcultas, isEmpty, reason: 'valor: $valor');
+        expect(producto.imagenesVisibles, [url1, url2, url3]);
+      }
+    });
+
+    test(
+      'normaliza, deduplica, descarta URLs ajenas y conserva tokens intactos',
+      () {
+        final producto = Producto.fromMap(
+          base({
+            'imagenesOcultas': [
+              123,
+              null,
+              true,
+              '',
+              '   ',
+              '  $url2  ',
+              url2,
+              'https://ajena.ejemplo.com/otra.jpg',
+              url3,
+            ],
+          }),
+        );
+
+        expect(producto.imagenesOcultas, [url2, url3]);
+        expect(producto.todasLasImagenes, [url1, url2, url3]);
+        expect(producto.imagenesVisibles, [url1]);
+        expect(producto.imagenPortadaPublica, url1);
+        expect(producto.esImagenOculta(url2), isTrue);
+        expect(producto.esImagenOculta(' $url2 '), isTrue);
+        expect(producto.esImagenOculta(url1), isFalse);
+      },
+    );
+
+    test('ocultar la principal promueve la primera visible como portada sin alterar imageUrl', () {
+      final producto = Producto(
+        id: 'p1',
+        nombre: 'Pulsera',
+        descripcion: 'Desc',
+        precio: 200.0,
+        imageUrl: url1,
+        imagenesAdicionales: const [url2, url3],
+        imagenesOcultas: const [url1],
+      );
+
+      expect(producto.imageUrl, url1);
+      expect(producto.todasLasImagenes, [url1, url2, url3]);
+      expect(producto.imagenesVisibles, [url2, url3]);
+      expect(producto.imagenPortadaPublica, url2);
+      expect(producto.tieneTodasLasImagenesOcultas, isFalse);
+    });
+
+    test('ocultar todas las fotografías marca tieneTodasLasImagenesOcultas sin alterar visibleCatalogo', () {
+      final producto = Producto(
+        id: 'p1',
+        nombre: 'Pulsera',
+        descripcion: 'Desc',
+        precio: 200.0,
+        imageUrl: url1,
+        imagenesAdicionales: const [url2, url3],
+        imagenesOcultas: const [url1, url2, url3],
+        visibleCatalogo: true,
+      );
+
+      expect(producto.visibleCatalogo, isTrue);
+      expect(producto.todasLasImagenes, [url1, url2, url3]);
+      expect(producto.imagenesVisibles, isEmpty);
+      expect(producto.imagenPortadaPublica, isNull);
+      expect(producto.tieneTodasLasImagenesOcultas, isTrue);
+    });
+
+    test('producto sin fotografías nunca marca tieneTodasLasImagenesOcultas', () {
+      final producto = Producto(
+        id: 'p-sin',
+        nombre: 'Caja',
+        descripcion: 'Sin fotos',
+        precio: 100.0,
+        imageUrl: null,
+        imagenesOcultas: const [url1],
+      );
+
+      expect(producto.todasLasImagenes, isEmpty);
+      expect(producto.imagenesOcultas, isEmpty);
+      expect(producto.imagenesVisibles, isEmpty);
+      expect(producto.imagenPortadaPublica, isNull);
+      expect(producto.tieneTodasLasImagenesOcultas, isFalse);
+    });
+
+    test('serialización toMap/fromMap e inmutabilidad de imagenesOcultas e imagenesVisibles', () {
+      final fuente = <String>[url2];
+      final original = Producto(
+        id: 'p-rt',
+        nombre: 'Pulsera',
+        descripcion: 'Desc',
+        precio: 200.0,
+        imageUrl: url1,
+        imagenesAdicionales: const [url2, url3],
+        imagenesOcultas: fuente,
+      );
+
+      fuente.add(url3);
+      expect(original.imagenesOcultas, [url2]);
+      expect(() => original.imagenesOcultas.add(url3), throwsUnsupportedError);
+      expect(() => original.imagenesVisibles.add(url2), throwsUnsupportedError);
+
+      final map = original.toMap();
+      expect(map['imagenesOcultas'], [url2]);
+      (map['imagenesOcultas'] as List).add(url3);
+      expect(original.imagenesOcultas, [url2]);
+
+      final copia = Producto.fromMap(original.toMap());
+      expect(copia.imagenesOcultas, [url2]);
+      expect(copia.imagenesVisibles, [url1, url3]);
     });
   });
 }

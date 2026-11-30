@@ -577,5 +577,66 @@ void main() {
         expect(resultado.limpiezaCompleta, isFalse);
       },
     );
+
+    test(
+      'Etapa 5C.2: elimina fotografías ocultas del producto y protege fotografías compartidas aunque estén ocultas en otro producto',
+      () async {
+        const rutaPrincipalOculta = 'productos/prod-ocultas/principal.jpg';
+        const rutaAdicionalOculta = 'productos/prod-ocultas/adicional.png';
+        const rutaCompartidaOcultaEnOtro = 'productos/compartida_oculta.webp';
+        final eliminadas = <String>[];
+
+        final prodObjetivo = Producto(
+          id: 'prod-ocultas',
+          nombre: 'Objetivo',
+          descripcion: 'Desc',
+          precio: 200,
+          imageUrl: _urlStorage(rutaPrincipalOculta),
+          imagenesAdicionales: [
+            _urlStorage(rutaAdicionalOculta),
+            _urlStorage(rutaCompartidaOcultaEnOtro, token: 'tok-1'),
+          ],
+          imagenesOcultas: [
+            _urlStorage(rutaPrincipalOculta),
+            _urlStorage(rutaAdicionalOculta),
+          ],
+        );
+
+        final otroProducto = Producto(
+          id: 'prod-otro',
+          nombre: 'Otro',
+          descripcion: 'Desc',
+          precio: 210,
+          imageUrl: _urlStorage(rutaCompartidaOcultaEnOtro, token: 'tok-2'),
+          imagenesOcultas: [
+            _urlStorage(rutaCompartidaOcultaEnOtro, token: 'tok-2'),
+          ],
+        );
+
+        final resultado = await ProductoController.eliminarProducto(
+          'prod-ocultas',
+          dependencias: _crearDeps(
+            obtenerProductoServidor: (_) async =>
+                LecturaProductoServidor(producto: prodObjetivo, existe: true),
+            obtenerTodosLosProductosServidor: () async => [
+              prodObjetivo,
+              otroProducto,
+            ],
+            eliminarArchivoStorage: (ref) async => eliminadas.add(ref.fullPath),
+          ),
+        );
+
+        expect(resultado.documentoEliminado, isTrue);
+        expect(resultado.limpiezaCompleta, isTrue);
+        expect(
+          eliminadas,
+          unorderedEquals([rutaPrincipalOculta, rutaAdicionalOculta]),
+        );
+        expect(
+          resultado.fotografiasConservadasCompartidas,
+          equals([rutaCompartidaOcultaEnOtro]),
+        );
+      },
+    );
   });
 }

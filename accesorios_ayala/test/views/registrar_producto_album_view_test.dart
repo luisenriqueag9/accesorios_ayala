@@ -2634,4 +2634,146 @@ void main() {
       );
     },
   );
+
+  group(
+    'RegistrarProductoView - Etapa 5C.2 preservación de imagenesOcultas y verificación incierta',
+    () {
+      testWidgets(
+        'preserva imagenesOcultas al editar otros datos y depura URLs reemplazadas o retiradas manteniendo nuevas visibles',
+        (tester) async {
+          const urlPrincipal = 'https://storage.test/productos/p1/principal.jpg';
+          const urlOcultaRetirada = 'https://storage.test/productos/p1/ad1.png';
+          const urlOcultaConservada = 'https://storage.test/productos/p1/ad2.png';
+
+          // 1) Editar solo nombre/precio: conserva imagenesOcultas intacto.
+          Producto? guardadoEdicionSimple;
+          final productoConOcultas = Producto(
+            id: 'prod-vis-1',
+            nombre: 'Pulsera Original',
+            descripcion: 'Desc',
+            precio: 200.0,
+            imageUrl: urlPrincipal,
+            imagenesAdicionales: const [urlOcultaRetirada, urlOcultaConservada],
+            imagenesOcultas: const [
+              urlPrincipal,
+              urlOcultaRetirada,
+              urlOcultaConservada,
+            ],
+          );
+
+          final ctx1 = await _montarFormulario(
+            tester,
+            producto: productoConOcultas,
+            usarSubirImagenPrincipalLegacy: false,
+            onGuardarProducto: (p) async => guardadoEdicionSimple = p,
+          );
+
+          await tester.runAsync(() => ctx1.state.guardar());
+          await tester.pump();
+
+          expect(guardadoEdicionSimple, isNotNull);
+          expect(guardadoEdicionSimple!.imagenesOcultas, [
+            urlPrincipal,
+            urlOcultaRetirada,
+            urlOcultaConservada,
+          ]);
+
+          // 2) Reemplazar principal oculta, retirar adicional oculta y agregar una nueva:
+          // solo permanece urlOcultaConservada; la principal nueva y la adicional nueva quedan visibles.
+          Producto? guardadoEdicionCombinada;
+          final ctx2 = await _montarFormulario(
+            tester,
+            producto: productoConOcultas,
+            usarSubirImagenPrincipalLegacy: false,
+            onPickSingle: () async =>
+                _xFileDeBytes(_pngValido, name: 'principal_nueva.png'),
+            onPickMulti: () async => <XFile>[
+              _xFileDeBytes(_webpValido, name: 'adicional_nueva.webp'),
+            ],
+            onSubirBytesStorageConRuta: ({
+              required ruta,
+              required bytes,
+              required contentType,
+            }) async {},
+            onObtenerUrlStoragePorRuta: (ruta) async =>
+                'https://storage.test/$ruta',
+            onGuardarProducto: (p) async => guardadoEdicionCombinada = p,
+          );
+
+          await tester.runAsync(() => ctx2.state.seleccionarImagen());
+          ctx2.state.retirarImagenExistente(urlOcultaRetirada);
+          await tester.runAsync(
+            () => ctx2.state.seleccionarImagenesAdicionales(),
+          );
+          await tester.pump();
+
+          await tester.runAsync(() => ctx2.state.guardar());
+          await tester.pump();
+
+          expect(guardadoEdicionCombinada, isNotNull);
+          expect(
+            guardadoEdicionCombinada!.imagenesOcultas,
+            equals([urlOcultaConservada]),
+          );
+          expect(
+            guardadoEdicionCombinada!.esImagenOculta(
+              guardadoEdicionCombinada!.imageUrl!,
+            ),
+            isFalse,
+          );
+        },
+      );
+
+      test(
+        'coincideProductoCompleto detecta diferencias en imagenesOcultas durante escrituras inciertas',
+        () {
+          const u1 = 'https://storage.test/p/1.jpg';
+          const u2 = 'https://storage.test/p/2.jpg';
+
+          final esperado = Producto(
+            id: 'p1',
+            nombre: 'Pulsera',
+            descripcion: 'Desc',
+            precio: 150.0,
+            imageUrl: u1,
+            imagenesAdicionales: const [u2],
+            imagenesOcultas: const [u2],
+          );
+          final remotoSinOcultas = Producto(
+            id: 'p1',
+            nombre: 'Pulsera',
+            descripcion: 'Desc',
+            precio: 150.0,
+            imageUrl: u1,
+            imagenesAdicionales: const [u2],
+            imagenesOcultas: const [],
+          );
+          final remotoExacto = Producto(
+            id: 'p1',
+            nombre: 'Pulsera',
+            descripcion: 'Desc',
+            precio: 150.0,
+            imageUrl: u1,
+            imagenesAdicionales: const [u2],
+            imagenesOcultas: const [u2],
+          );
+
+          expect(
+            RegistrarProductoViewState.coincideProductoCompleto(
+              esperado,
+              remotoSinOcultas,
+            ),
+            isFalse,
+          );
+          expect(
+            RegistrarProductoViewState.coincideProductoCompleto(
+              esperado,
+              remotoExacto,
+            ),
+            isTrue,
+          );
+        },
+      );
+    },
+  );
 }
