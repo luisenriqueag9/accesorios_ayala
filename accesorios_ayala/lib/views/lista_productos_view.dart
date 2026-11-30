@@ -20,6 +20,7 @@ class _ListaProductosViewState extends State<ListaProductosView> {
   List<Producto> productosFiltrados = [];
   bool _mostrandoFormulario = false;
   Producto? _productoEnEdicion;
+  final Set<String> _eliminandoIds = <String>{};
 
   final buscarCtrl = TextEditingController();
 
@@ -110,6 +111,135 @@ class _ListaProductosViewState extends State<ListaProductosView> {
     );
   }
 
+  Future<void> _confirmarYEliminarProducto(Producto p) async {
+    if (_eliminandoIds.contains(p.id) ||
+        ProductoController.estaEliminandoProducto(p.id)) {
+      return;
+    }
+
+    final confirmar = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          title: const Text('Eliminar producto definitivamente'),
+          content: Text(
+            '¿Seguro que deseas eliminar "${p.nombre}"?\n\n'
+            'Esta acción eliminará el producto y todas sus fotografías '
+            'exclusivas de forma definitiva. Los pedidos y ventas '
+            'históricas conservarán sus datos.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(dialogContext, false);
+              },
+              child: const Text('Cancelar'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () {
+                Navigator.pop(dialogContext, true);
+              },
+              child: const Text(
+                'Eliminar definitivamente',
+                style: TextStyle(color: Colors.white),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmar != true || !mounted) return;
+    if (_eliminandoIds.contains(p.id) ||
+        ProductoController.estaEliminandoProducto(p.id)) {
+      return;
+    }
+
+    setState(() {
+      _eliminandoIds.add(p.id);
+    });
+
+    try {
+      final resultado = await ProductoController.eliminarProducto(p.id);
+      if (!mounted) return;
+
+      final String mensaje;
+      final Color? colorFondo;
+      if (!resultado.documentoEliminado) {
+        mensaje =
+            'El producto "${p.nombre}" ya no existía en el servidor.';
+        colorFondo = Colors.orange.shade800;
+      } else if (resultado.limpiezaCompleta) {
+        mensaje = '"${p.nombre}" y sus fotografías se eliminaron correctamente.';
+        colorFondo = null;
+      } else {
+        final detalles = <String>[];
+        if (resultado.fotografiasFallidas.isNotEmpty) {
+          detalles.add('${resultado.fotografiasFallidas.length} fallida(s)');
+        }
+        if (resultado.fotografiasOmitidasSeguridad.isNotEmpty) {
+          detalles.add(
+            '${resultado.fotografiasOmitidasSeguridad.length} omitida(s) por seguridad',
+          );
+        }
+        if (resultado.subcarpetasInesperadas.isNotEmpty) {
+          detalles.add(
+            '${resultado.subcarpetasInesperadas.length} subcarpeta(s) inesperada(s)',
+          );
+        }
+        final resumen = detalles.isEmpty
+            ? 'con advertencias de limpieza'
+            : detalles.join(', ');
+        mensaje =
+            '"${p.nombre}" se eliminó del catálogo, pero quedó limpieza parcial pendiente en Storage ($resumen).';
+        colorFondo = Colors.orange.shade800;
+      }
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(mensaje),
+          backgroundColor: colorFondo,
+          duration: Duration(seconds: resultado.limpiezaCompleta ? 3 : 6),
+        ),
+      );
+
+      await cargar();
+    } on ExcepcionEliminacionProducto catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.mensajeUsuario),
+          backgroundColor: Colors.red.shade700,
+          duration: const Duration(seconds: 5),
+        ),
+      );
+      if (e.esResultadoIncierto) {
+        await cargar();
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'No se pudo eliminar "${p.nombre}". Intenta nuevamente.',
+          ),
+          backgroundColor: Colors.red.shade700,
+          duration: const Duration(seconds: 4),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _eliminandoIds.remove(p.id);
+        });
+      }
+    }
+  }
+
   Widget _construirListaProductos({required bool shrinkWrap}) {
     if (productosFiltrados.isEmpty) {
       final mensajeVacio = const Center(
@@ -138,6 +268,7 @@ class _ListaProductosViewState extends State<ListaProductosView> {
       itemCount: productosFiltrados.length,
       itemBuilder: (_, index) {
         final p = productosFiltrados[index];
+        final eliminando = _eliminandoIds.contains(p.id);
 
         return Padding(
           padding: const EdgeInsets.only(bottom: 14),
@@ -170,57 +301,21 @@ class _ListaProductosViewState extends State<ListaProductosView> {
                   ),
                 ],
               ),
-              onTap: () => _abrirRegistroProducto(p),
-              trailing: IconButton(
-                icon: const Icon(Icons.delete, color: Colors.red),
-                onPressed: () async {
-                  final confirmar = await showDialog<bool>(
-                    context: context,
-                    builder: (dialogContext) {
-                      return AlertDialog(
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        title: const Text('Eliminar producto'),
-                        content: Text(
-                          '¿Seguro que deseas eliminar "${p.nombre}"?',
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () {
-                              Navigator.pop(dialogContext, false);
-                            },
-                            child: const Text('Cancelar'),
-                          ),
-                          ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.red,
-                            ),
-                            onPressed: () {
-                              Navigator.pop(dialogContext, true);
-                            },
-                            child: const Text(
-                              'Eliminar',
-                              style: TextStyle(color: Colors.white),
-                            ),
-                          ),
-                        ],
-                      );
-                    },
-                  );
-
-                  if (confirmar == true) {
-                    await ProductoController.eliminarProducto(p.id);
-                    if (!mounted) return;
-
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('${p.nombre} eliminado')),
-                    );
-
-                    cargar();
-                  }
-                },
-              ),
+              onTap: eliminando ? null : () => _abrirRegistroProducto(p),
+              trailing: eliminando
+                  ? const SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.5,
+                        color: Colors.red,
+                      ),
+                    )
+                  : IconButton(
+                      icon: const Icon(Icons.delete, color: Colors.red),
+                      tooltip: 'Eliminar producto',
+                      onPressed: () => _confirmarYEliminarProducto(p),
+                    ),
             ),
           ),
         );
