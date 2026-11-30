@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -1252,10 +1253,11 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
         final esEscritorio = tamanoPantalla.width >= 760;
         final maxAltura = tamanoPantalla.height * 0.85;
         final altoEscritorio = maxAltura < 520.0 ? maxAltura : 520.0;
-        final altoImagenMovil = (tamanoPantalla.height * 0.28).clamp(
-          150.0,
-          230.0,
-        );
+        final imagenesDetalle = producto.todasLasImagenes;
+        final tieneMultiplesImagenes = imagenesDetalle.length > 1;
+        final altoImagenMovil = tieneMultiplesImagenes
+            ? (tamanoPantalla.height * 0.25).clamp(135.0, 215.0)
+            : (tamanoPantalla.height * 0.28).clamp(150.0, 230.0);
 
         return Dialog(
           backgroundColor: Colors.transparent,
@@ -1293,17 +1295,13 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
                           children: [
                             Expanded(
                               flex: 11,
-                              child: Container(
-                                color: _negroSuperficie,
-                                padding: const EdgeInsets.all(14),
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(16),
-                                  child: _construirVisualProducto(
-                                    producto,
-                                    iconoSize: 72,
-                                    fit: BoxFit.contain,
-                                  ),
+                              child: _CarruselImagenesDetalleProducto(
+                                key: ValueKey(
+                                  'carrusel-detalle-escritorio-${producto.id}',
                                 ),
+                                imagenes: imagenesDetalle,
+                                esEscritorio: true,
+                                altoImagenMovil: altoImagenMovil,
                               ),
                             ),
                             Container(
@@ -1397,38 +1395,14 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Stack(
-                            children: [
-                              Container(
-                                width: double.infinity,
-                                height: altoImagenMovil,
-                                color: _negroSuperficie,
-                                padding: const EdgeInsets.all(10),
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(14),
-                                  child: _construirVisualProducto(
-                                    producto,
-                                    iconoSize: 64,
-                                    fit: BoxFit.contain,
-                                  ),
-                                ),
-                              ),
-                              Positioned(
-                                top: 8,
-                                right: 8,
-                                child: Material(
-                                  color: _negroPortada.withValues(alpha: 0.78),
-                                  shape: const CircleBorder(),
-                                  child: IconButton(
-                                    onPressed: () =>
-                                        Navigator.pop(modalContext),
-                                    icon: const Icon(Icons.close_rounded),
-                                    color: _champan,
-                                    tooltip: 'Cerrar',
-                                  ),
-                                ),
-                              ),
-                            ],
+                          _CarruselImagenesDetalleProducto(
+                            key: ValueKey(
+                              'carrusel-detalle-movil-${producto.id}',
+                            ),
+                            imagenes: imagenesDetalle,
+                            esEscritorio: false,
+                            altoImagenMovil: altoImagenMovil,
+                            onCerrarMovil: () => Navigator.pop(modalContext),
                           ),
                           Flexible(
                             child: SingleChildScrollView(
@@ -2302,69 +2276,10 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
     required double iconoSize,
     BoxFit fit = BoxFit.cover,
   }) {
-    final tieneUrl =
-        producto.imageUrl != null && producto.imageUrl!.trim().isNotEmpty;
-
-    return Container(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          colors: [_negroSuperficie, Color(0xFF1C1C1C)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-      ),
-      child: tieneUrl
-          ? Image.network(
-              producto.imageUrl!.trim(),
-              fit: fit,
-              width: double.infinity,
-              height: double.infinity,
-              loadingBuilder: (context, child, loadingProgress) {
-                if (loadingProgress == null) return child;
-                return Center(
-                  child: SizedBox(
-                    width: 26,
-                    height: 26,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.5,
-                      color: _doradoElegante,
-                      value: loadingProgress.expectedTotalBytes != null
-                          ? loadingProgress.cumulativeBytesLoaded /
-                              loadingProgress.expectedTotalBytes!
-                          : null,
-                    ),
-                  ),
-                );
-              },
-              errorBuilder: (_, __, ___) => _construirPlaceholderNeutro(
-                iconoSize,
-              ),
-            )
-          : _construirPlaceholderNeutro(iconoSize),
-    );
-  }
-
-  Widget _construirPlaceholderNeutro(double iconoSize) {
-    return Stack(
-      alignment: Alignment.center,
-      children: [
-        Container(
-          width: iconoSize * 1.65,
-          height: iconoSize * 1.65,
-          decoration: BoxDecoration(
-            color: const Color(0xFF1E1E1E),
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: _doradoElegante.withValues(alpha: 0.30),
-            ),
-          ),
-        ),
-        Icon(
-          Icons.card_giftcard_rounded,
-          size: iconoSize,
-          color: _doradoElegante.withValues(alpha: 0.80),
-        ),
-      ],
+    return _construirImagenRedCatalogo(
+      url: producto.imageUrl,
+      iconoSize: iconoSize,
+      fit: fit,
     );
   }
 
@@ -2921,6 +2836,473 @@ class _TarjetaProductoPremiumState extends State<_TarjetaProductoPremium> {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+Widget _construirImagenRedCatalogo({
+  required String? url,
+  required double iconoSize,
+  BoxFit fit = BoxFit.cover,
+}) {
+  const negroSuperficie = Color(0xFF141414);
+  const doradoElegante = Color(0xFFC5A46D);
+  final urlLimpia = url?.trim();
+  final tieneUrl = urlLimpia != null && urlLimpia.isNotEmpty;
+
+  return Container(
+    decoration: const BoxDecoration(
+      gradient: LinearGradient(
+        colors: [negroSuperficie, Color(0xFF1C1C1C)],
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+      ),
+    ),
+    child: tieneUrl
+        ? Image.network(
+            urlLimpia,
+            fit: fit,
+            width: double.infinity,
+            height: double.infinity,
+            loadingBuilder: (context, child, loadingProgress) {
+              if (loadingProgress == null) return child;
+              return Center(
+                child: SizedBox(
+                  width: 26,
+                  height: 26,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.5,
+                    color: doradoElegante,
+                    value: loadingProgress.expectedTotalBytes != null
+                        ? loadingProgress.cumulativeBytesLoaded /
+                            loadingProgress.expectedTotalBytes!
+                        : null,
+                  ),
+                ),
+              );
+            },
+            errorBuilder: (_, __, ___) =>
+                _construirPlaceholderNeutroCatalogo(iconoSize),
+          )
+        : _construirPlaceholderNeutroCatalogo(iconoSize),
+  );
+}
+
+Widget _construirPlaceholderNeutroCatalogo(double iconoSize) {
+  const doradoElegante = Color(0xFFC5A46D);
+  return Stack(
+    alignment: Alignment.center,
+    children: [
+      Container(
+        width: iconoSize * 1.65,
+        height: iconoSize * 1.65,
+        decoration: BoxDecoration(
+          color: const Color(0xFF1E1E1E),
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: doradoElegante.withValues(alpha: 0.30),
+          ),
+        ),
+      ),
+      Icon(
+        Icons.card_giftcard_rounded,
+        size: iconoSize,
+        color: doradoElegante.withValues(alpha: 0.80),
+      ),
+    ],
+  );
+}
+
+class _CarruselScrollBehavior extends MaterialScrollBehavior {
+  const _CarruselScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const <PointerDeviceKind>{
+    PointerDeviceKind.touch,
+    PointerDeviceKind.mouse,
+    PointerDeviceKind.trackpad,
+    PointerDeviceKind.stylus,
+    PointerDeviceKind.unknown,
+  };
+}
+
+class _CarruselImagenesDetalleProducto extends StatefulWidget {
+  final List<String> imagenes;
+  final bool esEscritorio;
+  final double altoImagenMovil;
+  final VoidCallback? onCerrarMovil;
+
+  const _CarruselImagenesDetalleProducto({
+    super.key,
+    required this.imagenes,
+    required this.esEscritorio,
+    required this.altoImagenMovil,
+    this.onCerrarMovil,
+  });
+
+  @override
+  State<_CarruselImagenesDetalleProducto> createState() =>
+      _CarruselImagenesDetalleProductoState();
+}
+
+class _CarruselImagenesDetalleProductoState
+    extends State<_CarruselImagenesDetalleProducto> {
+  static const Color _negroPortada = Color(0xFF0B0B0B);
+  static const Color _negroSuperficie = Color(0xFF141414);
+  static const Color _doradoElegante = Color(0xFFC5A46D);
+  static const Color _champan = Color(0xFFF2E5C9);
+
+  PageController? _pageCtrl;
+  ScrollController? _miniaturasCtrl;
+  int _indiceActual = 0;
+
+  bool get _tieneMultiples => widget.imagenes.length > 1;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_tieneMultiples) {
+      _pageCtrl = PageController(initialPage: 0);
+      _miniaturasCtrl = ScrollController();
+    }
+  }
+
+  @override
+  void dispose() {
+    _pageCtrl?.dispose();
+    _miniaturasCtrl?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _irAIndice(int destino) async {
+    if (!mounted || !_tieneMultiples) return;
+    if (destino < 0 || destino >= widget.imagenes.length) return;
+    if (destino == _indiceActual) return;
+
+    final controller = _pageCtrl;
+    if (controller == null || !controller.hasClients) return;
+
+    setState(() {
+      _indiceActual = destino;
+    });
+    _asegurarMiniaturaVisible(destino);
+
+    try {
+      await controller.animateToPage(
+        destino,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
+    } catch (_) {
+      // Ignora interrupciones seguras si el diálogo se cierra durante la animación.
+    }
+  }
+
+  void _asegurarMiniaturaVisible(int indice) {
+    final scrollCtrl = _miniaturasCtrl;
+    if (!mounted || scrollCtrl == null || !scrollCtrl.hasClients) return;
+
+    final tamanoMiniatura = widget.esEscritorio ? 52.0 : 46.0;
+    const espaciado = 8.0;
+    final paso = tamanoMiniatura + espaciado;
+    final posicion = scrollCtrl.position;
+    final viewport = posicion.viewportDimension;
+    final inicioItem = indice * paso;
+    final finItem = inicioItem + tamanoMiniatura;
+
+    double? destino;
+    if (inicioItem < scrollCtrl.offset) {
+      destino = inicioItem;
+    } else if (finItem > scrollCtrl.offset + viewport) {
+      destino = finItem - viewport;
+    }
+
+    if (destino == null) return;
+    final clamped = destino.clamp(
+      posicion.minScrollExtent,
+      posicion.maxScrollExtent,
+    );
+    try {
+      scrollCtrl.animateTo(
+        clamped,
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOut,
+      );
+    } catch (_) {
+      // Ignora si el controlador se desmontó durante la animación.
+    }
+  }
+
+  Widget _construirBotonCerrarMovil() {
+    return Positioned(
+      top: 8,
+      right: 8,
+      child: Material(
+        color: _negroPortada.withValues(alpha: 0.78),
+        shape: const CircleBorder(),
+        child: IconButton(
+          onPressed: widget.onCerrarMovil,
+          icon: const Icon(Icons.close_rounded),
+          color: _champan,
+          tooltip: 'Cerrar',
+        ),
+      ),
+    );
+  }
+
+  Widget _construirContador() {
+    return Positioned(
+      top: 10,
+      left: 10,
+      child: IgnorePointer(
+        child: Container(
+          key: const ValueKey('carrusel-detalle-contador'),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: _negroPortada.withValues(alpha: 0.78),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: _doradoElegante.withValues(alpha: 0.45),
+            ),
+          ),
+          child: Text(
+            '${_indiceActual + 1} / ${widget.imagenes.length}',
+            style: const TextStyle(
+              color: _champan,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _construirFlecha({
+    required Key key,
+    required IconData icono,
+    required String tooltip,
+    required bool habilitada,
+    required VoidCallback onPressed,
+  }) {
+    return Material(
+      color: _negroPortada.withValues(alpha: habilitada ? 0.78 : 0.35),
+      shape: const CircleBorder(),
+      child: IconButton(
+        key: key,
+        onPressed: habilitada ? onPressed : null,
+        icon: Icon(icono, size: 22),
+        color: _champan,
+        disabledColor: _champan.withValues(alpha: 0.30),
+        tooltip: tooltip,
+        constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+        padding: EdgeInsets.zero,
+      ),
+    );
+  }
+
+  Widget _construirIndicadores() {
+    return Row(
+      key: const ValueKey('carrusel-detalle-indicadores'),
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        for (var i = 0; i < widget.imagenes.length; i++) ...[
+          if (i > 0) const SizedBox(width: 6),
+          GestureDetector(
+            onTap: () => _irAIndice(i),
+            child: AnimatedContainer(
+              key: ValueKey('carrusel-indicador-$i'),
+              duration: const Duration(milliseconds: 180),
+              width: i == _indiceActual ? 18 : 6,
+              height: 6,
+              decoration: BoxDecoration(
+                color: i == _indiceActual
+                    ? _doradoElegante
+                    : _champan.withValues(alpha: 0.32),
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _construirMiniaturas() {
+    final tamano = widget.esEscritorio ? 52.0 : 46.0;
+
+    return SizedBox(
+      key: const ValueKey('carrusel-detalle-miniaturas'),
+      height: tamano,
+      child: ScrollConfiguration(
+        behavior: const _CarruselScrollBehavior(),
+        child: ListView.separated(
+          controller: _miniaturasCtrl,
+          scrollDirection: Axis.horizontal,
+          shrinkWrap: true,
+          itemCount: widget.imagenes.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 8),
+          itemBuilder: (context, index) {
+            final activa = index == _indiceActual;
+            return GestureDetector(
+              key: ValueKey('carrusel-miniatura-$index'),
+              onTap: () => _irAIndice(index),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                width: tamano,
+                height: tamano,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: activa
+                        ? _doradoElegante
+                        : _doradoElegante.withValues(alpha: 0.22),
+                    width: activa ? 2.0 : 1.0,
+                  ),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: _construirImagenRedCatalogo(
+                    url: widget.imagenes[index],
+                    iconoSize: 18,
+                    fit: BoxFit.cover,
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _construirVisorPrincipal({required double iconoSize}) {
+    if (!_tieneMultiples) {
+      final urlUnica = widget.imagenes.isEmpty ? null : widget.imagenes.first;
+      return _construirImagenRedCatalogo(
+        url: urlUnica,
+        iconoSize: iconoSize,
+        fit: BoxFit.contain,
+      );
+    }
+
+    return ScrollConfiguration(
+      behavior: const _CarruselScrollBehavior(),
+      child: PageView.builder(
+        key: const ValueKey('carrusel-detalle-pageview'),
+        controller: _pageCtrl,
+        itemCount: widget.imagenes.length,
+        onPageChanged: (index) {
+          if (!mounted) return;
+          setState(() {
+            _indiceActual = index;
+          });
+          _asegurarMiniaturaVisible(index);
+        },
+        itemBuilder: (context, index) {
+          return _construirImagenRedCatalogo(
+            url: widget.imagenes[index],
+            iconoSize: iconoSize,
+            fit: BoxFit.contain,
+          );
+        },
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.esEscritorio) {
+      return Container(
+        color: _negroSuperficie,
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          children: [
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _construirVisorPrincipal(iconoSize: 72),
+                    if (_tieneMultiples) _construirContador(),
+                    if (_tieneMultiples)
+                      Positioned(
+                        left: 10,
+                        top: 0,
+                        bottom: 0,
+                        child: Center(
+                          child: _construirFlecha(
+                            key: const ValueKey('carrusel-btn-anterior'),
+                            icono: Icons.chevron_left_rounded,
+                            tooltip: 'Imagen anterior',
+                            habilitada: _indiceActual > 0,
+                            onPressed: () => _irAIndice(_indiceActual - 1),
+                          ),
+                        ),
+                      ),
+                    if (_tieneMultiples)
+                      Positioned(
+                        right: 10,
+                        top: 0,
+                        bottom: 0,
+                        child: Center(
+                          child: _construirFlecha(
+                            key: const ValueKey('carrusel-btn-siguiente'),
+                            icono: Icons.chevron_right_rounded,
+                            tooltip: 'Imagen siguiente',
+                            habilitada:
+                                _indiceActual < widget.imagenes.length - 1,
+                            onPressed: () => _irAIndice(_indiceActual + 1),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            if (_tieneMultiples) ...[
+              const SizedBox(height: 10),
+              _construirIndicadores(),
+              const SizedBox(height: 10),
+              Center(child: _construirMiniaturas()),
+            ],
+          ],
+        ),
+      );
+    }
+
+    // Composición móvil / tableta.
+    return Container(
+      width: double.infinity,
+      color: _negroSuperficie,
+      padding: const EdgeInsets.all(10),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: double.infinity,
+            height: widget.altoImagenMovil,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(14),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  _construirVisorPrincipal(iconoSize: 64),
+                  if (_tieneMultiples) _construirContador(),
+                  if (widget.onCerrarMovil != null) _construirBotonCerrarMovil(),
+                ],
+              ),
+            ),
+          ),
+          if (_tieneMultiples) ...[
+            const SizedBox(height: 8),
+            _construirIndicadores(),
+            const SizedBox(height: 8),
+            Center(child: _construirMiniaturas()),
+          ],
+        ],
       ),
     );
   }

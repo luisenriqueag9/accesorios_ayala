@@ -1070,6 +1070,334 @@ void main() {
       },
     );
   });
+
+  group('CatalogoPublicoView - Etapa 3B carrusel público de fotografías', () {
+    Producto productoConAlbum({
+      String id = 'p_album',
+      String nombre = 'Pulsera Colores',
+      String descripcion = 'Pulsera trenzada en varios colores.',
+      double precio = 245.0,
+      String? imageUrl = 'https://ejemplo.com/principal.jpg',
+      List<String> adicionales = const [
+        'https://ejemplo.com/color2.jpg',
+        'https://ejemplo.com/color3.jpg',
+        'https://ejemplo.com/color4.jpg',
+        'https://ejemplo.com/color5.jpg',
+        'https://ejemplo.com/color6.jpg',
+      ],
+    }) => Producto(
+      id: id,
+      nombre: nombre,
+      descripcion: descripcion,
+      precio: precio,
+      imageUrl: imageUrl,
+      imagenesAdicionales: adicionales,
+    );
+
+    Future<void> abrirDetalle(WidgetTester tester, String nombre) async {
+      final scrollablePrincipal = find
+          .descendant(
+            of: find.byType(CustomScrollView),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.text(nombre),
+        250,
+        scrollable: scrollablePrincipal,
+      );
+      await tester.pump();
+      await tester.tap(find.text(nombre));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+    }
+
+    testWidgets(
+      'producto sin fotografías y producto con una sola fotografía no muestran controles del carrusel',
+      (tester) async {
+        final sinFotos = productoConAlbum(
+          id: 'sin_fotos',
+          nombre: 'Anillo Sin Foto',
+          imageUrl: null,
+          adicionales: const [],
+        );
+        final unaFoto = productoConAlbum(
+          id: 'una_foto',
+          nombre: 'Aretes Únicos',
+          imageUrl: 'https://ejemplo.com/unica.jpg',
+          adicionales: const [],
+        );
+
+        await _montar(
+          tester,
+          () async => [sinFotos, unaFoto],
+          tamano: const Size(1280, 850),
+        );
+
+        // 1. Producto sin fotografías.
+        await abrirDetalle(tester, 'Anillo Sin Foto');
+        expect(find.byType(Dialog), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('carrusel-detalle-pageview')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('carrusel-detalle-contador')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('carrusel-btn-anterior')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('carrusel-btn-siguiente')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('carrusel-detalle-indicadores')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('carrusel-detalle-miniaturas')),
+          findsNothing,
+        );
+
+        await tester.tap(find.byTooltip('Cerrar'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        // 2. Producto con una sola fotografía.
+        await abrirDetalle(tester, 'Aretes Únicos');
+        expect(find.byType(Dialog), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('carrusel-detalle-pageview')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('carrusel-detalle-contador')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('carrusel-detalle-miniaturas')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'escritorio: muestra principal primero, navega con flechas, miniaturas y gesto, sincroniza contador y deshabilita extremos',
+      (tester) async {
+        final p = productoConAlbum();
+        await _montar(
+          tester,
+          () async => [p],
+          tamano: const Size(1280, 850),
+        );
+
+        await abrirDetalle(tester, 'Pulsera Colores');
+
+        expect(
+          find.byKey(const ValueKey('carrusel-detalle-pageview')),
+          findsOneWidget,
+        );
+        expect(find.text('1 / 6'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('carrusel-detalle-indicadores')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('carrusel-detalle-miniaturas')),
+          findsOneWidget,
+        );
+
+        // En el inicio: flecha anterior deshabilitada, siguiente habilitada.
+        final btnAnterior = find.byKey(const ValueKey('carrusel-btn-anterior'));
+        final btnSiguiente = find.byKey(
+          const ValueKey('carrusel-btn-siguiente'),
+        );
+        expect(tester.widget<IconButton>(btnAnterior).onPressed, isNull);
+        expect(tester.widget<IconButton>(btnSiguiente).onPressed, isNotNull);
+
+        // Navegación con flecha siguiente.
+        await tester.tap(btnSiguiente);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('2 / 6'), findsOneWidget);
+        expect(tester.widget<IconButton>(btnAnterior).onPressed, isNotNull);
+
+        // Selección mediante miniatura (última foto: índice 5 -> 6 / 6).
+        await tester.tap(find.byKey(const ValueKey('carrusel-miniatura-5')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('6 / 6'), findsOneWidget);
+        // En el extremo final: flecha siguiente deshabilitada.
+        expect(tester.widget<IconButton>(btnSiguiente).onPressed, isNull);
+        expect(tester.widget<IconButton>(btnAnterior).onPressed, isNotNull);
+
+        // Navegación con flecha anterior.
+        await tester.tap(btnAnterior);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('5 / 6'), findsOneWidget);
+
+        // Navegación mediante gesto horizontal (arrastre hacia la derecha -> foto 4).
+        await tester.drag(
+          find.byKey(const ValueKey('carrusel-detalle-pageview')),
+          const Offset(300, 0),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('4 / 6'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'reinicia al cerrar y reabrir o al abrir otro producto, y cierra sin error durante animación',
+      (tester) async {
+        final p1 = productoConAlbum(id: 'p_a', nombre: 'Pulsera A');
+        final p2 = productoConAlbum(
+          id: 'p_b',
+          nombre: 'Pulsera B',
+          adicionales: const [
+            'https://ejemplo.com/b2.jpg',
+            'https://ejemplo.com/b3.jpg',
+          ],
+        );
+
+        await _montar(
+          tester,
+          () async => [p1, p2],
+          tamano: const Size(1280, 850),
+        );
+
+        await abrirDetalle(tester, 'Pulsera A');
+        expect(find.text('1 / 6'), findsOneWidget);
+
+        // Iniciar animación hacia foto 4 y cerrar inmediatamente a mitad de animación.
+        await tester.tap(find.byKey(const ValueKey('carrusel-miniatura-3')));
+        await tester.pump(const Duration(milliseconds: 40));
+        await tester.tap(find.byTooltip('Cerrar'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byType(Dialog), findsNothing);
+        expect(tester.takeException(), isNull);
+
+        // Volver a abrir el mismo producto debe reiniciar en 1 / 6.
+        await abrirDetalle(tester, 'Pulsera A');
+        expect(find.text('1 / 6'), findsOneWidget);
+        await tester.tap(find.byTooltip('Cerrar'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        // Abrir otro producto debe iniciar en 1 / 3.
+        await abrirDetalle(tester, 'Pulsera B');
+        expect(find.text('1 / 3'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'maneja errores de carga de imágenes sin bloquear navegación y agrega al carrito conservando producto y precio',
+      (tester) async {
+        // En testWidgets todas las peticiones HTTP retornan 400 -> ejercita errorBuilder.
+        final p = productoConAlbum(
+          id: 'p_err',
+          nombre: 'Collar Variantes',
+          precio: 375.50,
+          adicionales: const [
+            'https://ejemplo.com/foto2.jpg',
+            'https://ejemplo.com/foto3.jpg',
+          ],
+        );
+
+        await _montar(
+          tester,
+          () async => [p],
+          tamano: const Size(1280, 850),
+        );
+
+        await abrirDetalle(tester, 'Collar Variantes');
+        expect(find.text('1 / 3'), findsOneWidget);
+
+        // Navega a la foto 3 aun cuando las imágenes fallen al cargar.
+        await tester.tap(find.byKey(const ValueKey('carrusel-miniatura-2')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('3 / 3'), findsOneWidget);
+
+        // Agregar al carrito conserva el producto y precio originales.
+        await tester.tap(
+          find.descendant(
+            of: find.byType(Dialog),
+            matching: find.text('Agregar al carrito'),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        expect(find.byType(Dialog), findsNothing);
+        expect(
+          find.text('"Collar Variantes" se agregó al carrito.'),
+          findsOneWidget,
+        );
+        // Abrir carrito y verificar precio original intacto.
+        await tester.tap(find.text('Mi carrito'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.text('L. 375.50'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'diseño responsivo sin overflow con 6 fotografías y descripción extensa en 360x640, 390x720, tablet y escritorio',
+      (tester) async {
+        final pExtenso = productoConAlbum(
+          id: 'p_extenso',
+          nombre: 'Pulsera Artesanal Colección Completa',
+          descripcion: List.filled(
+            20,
+            'Accesorio elaborado a mano disponible en seis colores distintos con grabado láser.',
+          ).join(' '),
+        );
+
+        final tamanos = <Size>[
+          const Size(360, 640),
+          const Size(390, 720),
+          const Size(768, 1024),
+          const Size(1280, 850),
+        ];
+
+        for (final tamano in tamanos) {
+          await _montar(
+            tester,
+            () async => [pExtenso],
+            tamano: tamano,
+          );
+
+          await abrirDetalle(tester, 'Pulsera Artesanal Colección Completa');
+
+          expect(
+            tester.takeException(),
+            isNull,
+            reason: 'Overflow inesperado en tamaño $tamano',
+          );
+          expect(find.byType(Dialog), findsOneWidget);
+          expect(find.text('1 / 6'), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byType(Dialog),
+              matching: find.text('Agregar al carrito'),
+            ),
+            findsOneWidget,
+          );
+          expect(find.byTooltip('Cerrar'), findsOneWidget);
+
+          await tester.tap(find.byTooltip('Cerrar'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 250));
+        }
+      },
+    );
+  });
 }
 
 class _FakeVideoPlayerController extends ValueNotifier<VideoPlayerValue>
