@@ -10,6 +10,7 @@ import '../controllers/producto_controller.dart';
 import '../models/banner_config.dart';
 import '../models/categoria.dart';
 import '../models/producto.dart';
+import '../utils/descargar_imagen_catalogo.dart';
 
 /// Devuelve los productos que deben mostrarse en el catálogo público:
 /// solo los que tienen `visibleCatalogo == true`, filtrados opcionalmente por
@@ -75,6 +76,15 @@ class CatalogoPublicoView extends StatefulWidget {
   /// [launchUrl] con [LaunchMode.externalApplication].
   final Future<bool> Function(Uri url)? lanzarUrlWhatsApp;
 
+  /// Inyección opcional para pruebas de descarga individual de fotografías. Si
+  /// es `null` se usa [descargarFotografiaProducto].
+  final Future<ResultadoDescargaImagen> Function({
+    required Producto producto,
+    required String? urlSeleccionada,
+    required int indiceFoto,
+  })?
+  descargarFotografia;
+
   const CatalogoPublicoView({
     super.key,
     this.cargarProductos,
@@ -83,6 +93,7 @@ class CatalogoPublicoView extends StatefulWidget {
     this.crearControladorVideo,
     this.construirVistaVideo,
     this.lanzarUrlWhatsApp,
+    this.descargarFotografia,
   });
 
   @override
@@ -142,6 +153,12 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
   // (productoId, urlSeleccionadaNormalizada).
   final Map<_ClaveLineaCarrito, _ItemCarritoCatalogo> _itemsCarrito = {};
 
+  // Control global de concurrencia para la descarga individual de fotografías,
+  // persistente incluso si el cliente cierra y vuelve a abrir el modal.
+  final ValueNotifier<bool> _descargaFotoEnCursoNotifier = ValueNotifier<bool>(
+    false,
+  );
+
   int get _totalUnidadesCarrito =>
       _itemsCarrito.values.fold(0, (suma, item) => suma + item.cantidad);
 
@@ -163,6 +180,7 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
     final controller = _carruselPageCtrl;
     _carruselPageCtrl = null;
     controller?.dispose();
+    _descargaFotoEnCursoNotifier.dispose();
     _buscarCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
@@ -1320,6 +1338,152 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
     );
   }
 
+  Future<void> _iniciarDescargaFotografia({
+    required Producto producto,
+    required String? urlCapturada,
+    required int indiceCapturado,
+  }) async {
+    if (_descargaFotoEnCursoNotifier.value) return;
+    if (urlCapturada == null || urlCapturada.trim().isEmpty) return;
+
+    _descargaFotoEnCursoNotifier.value = true;
+
+    late final String mensajeSnack;
+    var esError = false;
+
+    try {
+      final ejecutor = widget.descargarFotografia;
+      final resultado = ejecutor != null
+          ? await ejecutor(
+              producto: producto,
+              urlSeleccionada: urlCapturada,
+              indiceFoto: indiceCapturado,
+            )
+          : await descargarFotografiaProducto(
+              producto: producto,
+              urlSeleccionada: urlCapturada,
+              indiceFoto: indiceCapturado,
+            );
+      mensajeSnack = 'Descarga iniciada: ${resultado.nombreArchivo}';
+    } on ExcepcionDescargaImagen catch (e) {
+      esError = true;
+      mensajeSnack = e.mensajeUsuario;
+    } catch (_) {
+      esError = true;
+      mensajeSnack =
+          'No se pudo descargar la fotografía en este momento. Intenta de nuevo.';
+    } finally {
+      if (mounted) {
+        _descargaFotoEnCursoNotifier.value = false;
+      }
+    }
+
+    if (!mounted) return;
+
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: esError ? _rojoMarca : _negroElegante,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        content: Row(
+          children: [
+            Icon(
+              esError
+                  ? Icons.error_outline_rounded
+                  : Icons.download_done_rounded,
+              color: esError ? _blanco : _doradoElegante,
+              size: 20,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                mensajeSnack,
+                style: const TextStyle(color: _blanco, fontSize: 13.5),
+              ),
+            ),
+          ],
+        ),
+        duration: Duration(seconds: esError ? 4 : 3),
+      ),
+    );
+  }
+
+  Widget _construirBotonDescargarModal({
+    required Producto producto,
+    required String? urlSeleccionada,
+    required int indiceSeleccionado,
+    required bool transicionEnCurso,
+  }) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: _descargaFotoEnCursoNotifier,
+      builder: (context, descargando, _) {
+        final deshabilitado =
+            transicionEnCurso || descargando || urlSeleccionada == null;
+
+        return SizedBox(
+          width: double.infinity,
+          height: 42,
+          child: OutlinedButton.icon(
+            key: const ValueKey('btn-descargar-foto-modal'),
+            onPressed: deshabilitado
+                ? null
+                : () {
+                    final urlCapturada = urlSeleccionada;
+                    final indiceCapturado = indiceSeleccionado;
+                    unawaited(
+                      _iniciarDescargaFotografia(
+                        producto: producto,
+                        urlCapturada: urlCapturada,
+                        indiceCapturado: indiceCapturado,
+                      ),
+                    );
+                  },
+            style: OutlinedButton.styleFrom(
+              backgroundColor: _negroSuperficie,
+              foregroundColor: _champan,
+              disabledForegroundColor: _champan.withValues(alpha: 0.45),
+              side: BorderSide(
+                color: _doradoElegante.withValues(
+                  alpha: deshabilitado ? 0.25 : 0.65,
+                ),
+                width: 1.2,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+            icon: descargando
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: _doradoElegante,
+                    ),
+                  )
+                : Icon(
+                    Icons.download_rounded,
+                    size: 18,
+                    color: deshabilitado
+                        ? _doradoElegante.withValues(alpha: 0.45)
+                        : _doradoElegante,
+                  ),
+            label: Text(
+              descargando ? 'Descargando...' : 'Descargar foto',
+              style: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _construirBotonAgregarModal(
     BuildContext modalContext,
     Producto producto, {
@@ -1541,7 +1705,18 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
                                                 imagenesDetalle.length,
                                           ),
                                         ],
-                                        const SizedBox(height: 12),
+                                        if (imagenesDetalle.isNotEmpty) ...[
+                                          const SizedBox(height: 10),
+                                          _construirBotonDescargarModal(
+                                            producto: producto,
+                                            urlSeleccionada: urlSeleccionada,
+                                            indiceSeleccionado:
+                                                indiceSeleccionado,
+                                            transicionEnCurso:
+                                                transicionEnCurso,
+                                          ),
+                                        ],
+                                        const SizedBox(height: 10),
                                         _construirBotonAgregarModal(
                                           modalContext,
                                           producto,
@@ -1646,6 +1821,15 @@ class _CatalogoPublicoViewState extends State<CatalogoPublicoView> {
                                       _construirReferenciaFotoSeleccionada(
                                         indiceSeleccionado: indiceSeleccionado,
                                         totalImagenes: imagenesDetalle.length,
+                                      ),
+                                      const SizedBox(height: 8),
+                                    ],
+                                    if (imagenesDetalle.isNotEmpty) ...[
+                                      _construirBotonDescargarModal(
+                                        producto: producto,
+                                        urlSeleccionada: urlSeleccionada,
+                                        indiceSeleccionado: indiceSeleccionado,
+                                        transicionEnCurso: transicionEnCurso,
                                       ),
                                       const SizedBox(height: 8),
                                     ],

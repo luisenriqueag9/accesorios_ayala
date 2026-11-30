@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:accesorios_ayala/models/banner_config.dart';
 import 'package:accesorios_ayala/models/categoria.dart';
 import 'package:accesorios_ayala/models/producto.dart';
+import 'package:accesorios_ayala/utils/descargar_imagen_catalogo.dart';
 import 'package:accesorios_ayala/views/catalogo_publico_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -56,6 +59,12 @@ Future<void> _montar(
   VideoPlayerController Function(Uri uri)? crearControladorVideo,
   Widget Function(VideoPlayerController controller)? construirVistaVideo,
   Future<bool> Function(Uri url)? lanzarUrlWhatsApp,
+  Future<ResultadoDescargaImagen> Function({
+    required Producto producto,
+    required String? urlSeleccionada,
+    required int indiceFoto,
+  })?
+  descargarFotografia,
   Size tamano = const Size(1400, 3200),
 }) async {
   tester.view.physicalSize = tamano;
@@ -72,6 +81,7 @@ Future<void> _montar(
         crearControladorVideo: crearControladorVideo,
         construirVistaVideo: construirVistaVideo,
         lanzarUrlWhatsApp: lanzarUrlWhatsApp,
+        descargarFotografia: descargarFotografia,
       ),
     ),
   );
@@ -1756,6 +1766,376 @@ void main() {
       );
     },
   );
+
+  group('CatalogoPublicoView - Etapa 4B descarga individual de fotografías', () {
+    const urlFoto1 =
+        'https://firebasestorage.googleapis.com/v0/b/demo.appspot.com/o/productos%2Fp_dl%2Ffoto1.jpg?alt=media&token=Tok1';
+    const urlFoto2 =
+        'https://firebasestorage.googleapis.com/v0/b/demo.appspot.com/o/productos%2Fp_dl%2Ffoto2.png?alt=media&token=Tok2';
+    const urlFoto3 =
+        'https://firebasestorage.googleapis.com/v0/b/demo.appspot.com/o/productos%2Fp_dl%2Ffoto3.webp?alt=media&token=Tok3';
+
+    Producto productoMulti() => Producto(
+      id: 'p_dl',
+      nombre: 'Pulsera Trenzada',
+      descripcion: 'Pulsera artesanal con acabado fino para regalo.',
+      precio: 245.0,
+      imageUrl: urlFoto1,
+      imagenesAdicionales: const [urlFoto2, urlFoto3],
+    );
+
+    Future<void> abrirDetalle(WidgetTester tester, String nombre) async {
+      final scrollablePrincipal = find
+          .descendant(
+            of: find.byType(CustomScrollView),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.text(nombre),
+        250,
+        scrollable: scrollablePrincipal,
+      );
+      await tester.pump();
+      await tester.tap(find.text(nombre).first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+    }
+
+    testWidgets(
+      'oculta el botón en productos sin fotos y permite descargar en producto de una sola foto',
+      (tester) async {
+        final sinFoto = Producto(
+          id: 'p_sin',
+          nombre: 'Caja Regalo',
+          descripcion: 'Sin fotografía',
+          precio: 100.0,
+          imageUrl: null,
+        );
+        final unaFoto = Producto(
+          id: 'p_una',
+          nombre: 'Dije Sol',
+          descripcion: 'Una fotografía',
+          precio: 150.0,
+          imageUrl: urlFoto1,
+        );
+        final descargas = <({String? url, int indice})>[];
+
+        await _montar(
+          tester,
+          () async => [sinFoto, unaFoto],
+          tamano: const Size(1280, 850),
+          descargarFotografia: ({
+            required producto,
+            required urlSeleccionada,
+            required indiceFoto,
+          }) async {
+            descargas.add((url: urlSeleccionada, indice: indiceFoto));
+            return const ResultadoDescargaImagen(
+              nombreArchivo: 'accesorios_ayala_dije_sol_foto_01.jpg',
+              mimeType: 'image/jpeg',
+              tamanoBytes: 128,
+            );
+          },
+        );
+
+        await abrirDetalle(tester, 'Caja Regalo');
+        expect(
+          find.byKey(const ValueKey('btn-descargar-foto-modal')),
+          findsNothing,
+        );
+        await tester.tap(find.byTooltip('Cerrar'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        await abrirDetalle(tester, 'Dije Sol');
+        final btnDescargar = find.byKey(
+          const ValueKey('btn-descargar-foto-modal'),
+        );
+        expect(btnDescargar, findsOneWidget);
+        expect(find.text('Descargar foto'), findsOneWidget);
+
+        await tester.tap(btnDescargar);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(descargas, hasLength(1));
+        expect(descargas.first.url, urlFoto1);
+        expect(descargas.first.indice, 0);
+        expect(
+          find.text('Descarga iniciada: accesorios_ayala_dije_sol_foto_01.jpg'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'descarga la foto seleccionada mediante flechas, miniaturas y gestos sin alterar selección ni carrito',
+      (tester) async {
+        final p = productoMulti();
+        final descargas = <({String? url, int indice})>[];
+
+        await _montar(
+          tester,
+          () async => [p],
+          tamano: const Size(1280, 850),
+          descargarFotografia: ({
+            required producto,
+            required urlSeleccionada,
+            required indiceFoto,
+          }) async {
+            descargas.add((url: urlSeleccionada, indice: indiceFoto));
+            return ResultadoDescargaImagen(
+              nombreArchivo:
+                  'accesorios_ayala_pulsera_trenzada_foto_0${indiceFoto + 1}.png',
+              mimeType: 'image/png',
+              tamanoBytes: 256,
+            );
+          },
+        );
+
+        // Agregar Foto 1 al carrito primero para verificar conservación del carrito.
+        final scrollablePrincipal = find
+            .descendant(
+              of: find.byType(CustomScrollView),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await tester.scrollUntilVisible(
+          find.text('Pulsera Trenzada'),
+          250,
+          scrollable: scrollablePrincipal,
+        );
+        await tester.pump();
+        await tester.tap(find.byTooltip('Agregar al carrito').first);
+        await tester.pump();
+
+        await abrirDetalle(tester, 'Pulsera Trenzada');
+
+        // 1) Flecha siguiente -> Foto 2
+        await tester.tap(find.byKey(const ValueKey('carrusel-btn-siguiente')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.byKey(const ValueKey('btn-descargar-foto-modal')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        // 2) Miniatura 3 -> Foto 3
+        await tester.tap(find.byKey(const ValueKey('carrusel-miniatura-2')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.byKey(const ValueKey('btn-descargar-foto-modal')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        // 3) Gesto horizontal hacia la derecha -> Foto 2
+        await tester.drag(
+          find.byKey(const ValueKey('carrusel-detalle-pageview')),
+          const Offset(400, 0),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.byKey(const ValueKey('btn-descargar-foto-modal')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(descargas, hasLength(3));
+        expect(descargas[0], (url: urlFoto2, indice: 1));
+        expect(descargas[1], (url: urlFoto3, indice: 2));
+        expect(descargas[2], (url: urlFoto2, indice: 1));
+        expect(find.text('Seleccionada: Foto 2 de 3'), findsOneWidget);
+
+        // El carrito conserva exactamente la 1 unidad previa sin alterarse.
+        await tester.tap(find.byTooltip('Cerrar'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        await tester.tap(find.text('Mi carrito'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.text('1 unidad agregada'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('carrito-linea-p_dl-0')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'bloquea durante transición, impide descargas simultáneas (pulsaciones repetidas y cierre/reapertura), captura foto inicial y soporta cierre en curso',
+      (tester) async {
+        final p = productoMulti();
+        final completer = Completer<ResultadoDescargaImagen>();
+        final llamadas = <({String? url, int indice})>[];
+
+        await _montar(
+          tester,
+          () async => [p],
+          tamano: const Size(1280, 850),
+          descargarFotografia: ({
+            required producto,
+            required urlSeleccionada,
+            required indiceFoto,
+          }) {
+            llamadas.add((url: urlSeleccionada, indice: indiceFoto));
+            return completer.future;
+          },
+        );
+
+        await abrirDetalle(tester, 'Pulsera Trenzada');
+
+        // Durante transición del carrusel, el botón Descargar foto queda deshabilitado.
+        await tester.tap(find.byKey(const ValueKey('carrusel-miniatura-1')));
+        await tester.pump(const Duration(milliseconds: 30));
+
+        final btnFinder = find.byKey(const ValueKey('btn-descargar-foto-modal'));
+        expect(
+          tester.widget<ButtonStyleButton>(btnFinder).onPressed,
+          isNull,
+        );
+
+        await tester.pump(const Duration(milliseconds: 320));
+        expect(
+          tester.widget<ButtonStyleButton>(btnFinder).onPressed,
+          isNotNull,
+        );
+
+        // Iniciar descarga sobre Foto 2 y pulsar repetidamente.
+        await tester.tap(btnFinder);
+        await tester.pump();
+        expect(find.text('Descargando...'), findsOneWidget);
+        expect(
+          tester.widget<ButtonStyleButton>(btnFinder).onPressed,
+          isNull,
+        );
+        await tester.tap(btnFinder, warnIfMissed: false);
+        await tester.pump();
+        expect(llamadas, hasLength(1));
+
+        // Cambiar de fotografía a Foto 3 durante la descarga no cambia la foto capturada.
+        await tester.tap(find.byKey(const ValueKey('carrusel-miniatura-2')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('Seleccionada: Foto 3 de 3'), findsOneWidget);
+        expect(llamadas.single, (url: urlFoto2, indice: 1));
+
+        // Cerrar y reabrir el detalle mientras la descarga sigue activa: sigue bloqueado.
+        await tester.tap(find.byTooltip('Cerrar'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        await abrirDetalle(tester, 'Pulsera Trenzada');
+        expect(find.text('Descargando...'), findsOneWidget);
+        expect(
+          tester.widget<ButtonStyleButton>(btnFinder).onPressed,
+          isNull,
+        );
+
+        // Cerrar el diálogo antes de completar la descarga no produce error de setState tras dispose.
+        await tester.tap(find.byTooltip('Cerrar'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        completer.complete(
+          const ResultadoDescargaImagen(
+            nombreArchivo: 'accesorios_ayala_pulsera_trenzada_foto_02.png',
+            mimeType: 'image/png',
+            tamanoBytes: 512,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(tester.takeException(), isNull);
+        expect(
+          find.text(
+            'Descarga iniciada: accesorios_ayala_pulsera_trenzada_foto_02.png',
+          ),
+          findsOneWidget,
+        );
+
+        // Al reabrir, el botón recuperó su estado habilitado normal.
+        await abrirDetalle(tester, 'Pulsera Trenzada');
+        expect(find.text('Descargar foto'), findsOneWidget);
+        expect(
+          tester.widget<ButtonStyleButton>(btnFinder).onPressed,
+          isNotNull,
+        );
+      },
+    );
+
+    testWidgets(
+      'maneja errores de descarga recuperando el botón y responde sin overflow en 360x640, 390x720, tableta y escritorio',
+      (tester) async {
+        final p = productoMulti();
+
+        await _montar(
+          tester,
+          () async => [p],
+          tamano: const Size(1280, 850),
+          descargarFotografia: ({
+            required producto,
+            required urlSeleccionada,
+            required indiceFoto,
+          }) async {
+            throw const ExcepcionDescargaImagen(
+              CodigoErrorDescargaImagen.errorRedOCors,
+              'No se pudo acceder a la fotografía por un problema de conexión o permisos del navegador.',
+            );
+          },
+        );
+
+        await abrirDetalle(tester, 'Pulsera Trenzada');
+        final btnFinder = find.byKey(const ValueKey('btn-descargar-foto-modal'));
+        await tester.tap(btnFinder);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(
+          find.text(
+            'No se pudo acceder a la fotografía por un problema de conexión o permisos del navegador.',
+          ),
+          findsOneWidget,
+        );
+        // El botón se recupera y el diálogo sigue abierto en Foto 1.
+        expect(find.text('Descargar foto'), findsOneWidget);
+        expect(
+          tester.widget<ButtonStyleButton>(btnFinder).onPressed,
+          isNotNull,
+        );
+        expect(find.text('Seleccionada: Foto 1 de 3'), findsOneWidget);
+        await tester.tap(find.byTooltip('Cerrar'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        // Responsividad sin overflow en 360x640, 390x720, tableta y escritorio.
+        for (final tamano in const [
+          Size(360, 640),
+          Size(390, 720),
+          Size(768, 1024),
+          Size(1280, 850),
+        ]) {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+          await _montar(
+            tester,
+            () async => [p],
+            tamano: tamano,
+          );
+          await abrirDetalle(tester, 'Pulsera Trenzada');
+          expect(
+            find.byKey(const ValueKey('btn-descargar-foto-modal')),
+            findsOneWidget,
+            reason: 'Falta botón Descargar foto en $tamano',
+          );
+          expect(
+            tester.takeException(),
+            isNull,
+            reason: 'Overflow detectado en $tamano',
+          );
+        }
+      },
+    );
+  });
 }
 
 class _FakeVideoPlayerController extends ValueNotifier<VideoPlayerValue>
