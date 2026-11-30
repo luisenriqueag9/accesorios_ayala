@@ -199,22 +199,10 @@ class RegistrarProductoView extends StatefulWidget {
   static const double maxAltoImagen = 1600;
   static const int calidadCompresionJpeg = 82;
 
-  /// Bandera temporal de Etapa 2C para pruebas locales de la interfaz del álbum
-  /// (`--dart-define=HABILITAR_ALBUM_ADMIN=true`). Desactivada por defecto en
-  /// producción y se retirará en la Etapa 2D.
-  static const bool habilitarInterfazAlbumPorDefecto = bool.fromEnvironment(
-    'HABILITAR_ALBUM_ADMIN',
-    defaultValue: false,
-  );
-
   final Producto? producto;
   final bool integrado;
   final VoidCallback? onGuardado;
   final VoidCallback? onCancelar;
-
-  /// Bandera temporal para habilitar la interfaz del álbum en pruebas o
-  /// desarrollo local. Si es `null`, usa [habilitarInterfazAlbumPorDefecto].
-  final bool? mostrarInterfazAlbumExperimental;
 
   /// Inyección opcional para pruebas. Si es `null` se usa
   /// [CategoriaController.cargarCategorias].
@@ -277,7 +265,6 @@ class RegistrarProductoView extends StatefulWidget {
     this.integrado = false,
     this.onGuardado,
     this.onCancelar,
-    this.mostrarInterfazAlbumExperimental,
     this.cargarCategorias,
     this.guardarProducto,
     this.seleccionarImagenPrincipal,
@@ -346,11 +333,14 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
       (RegistrarProductoView.maxImagenesAdicionales - totalImagenesAdicionales)
           .clamp(0, RegistrarProductoView.maxImagenesAdicionales);
 
+  bool get _controlesEdicionBloqueados =>
+      _guardando ||
+      _seleccionandoImagenes ||
+      _escrituraInciertaActiva ||
+      _guardadoConfirmado;
+
   bool get puedeAgregarImagenesAlbum =>
-      !_guardando &&
-      !_seleccionandoImagenes &&
-      !_escrituraInciertaActiva &&
-      espaciosDisponiblesAlbum > 0;
+      !_controlesEdicionBloqueados && espaciosDisponiblesAlbum > 0;
 
   bool get seleccionandoImagenes => _seleccionandoImagenes;
 
@@ -359,10 +349,6 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
   bool get guardadoConfirmado => _guardadoConfirmado;
 
   String? get mensajeProgresoGuardado => _mensajeProgresoGuardado;
-
-  bool get _interfazAlbumHabilitada =>
-      widget.mostrarInterfazAlbumExperimental ??
-      RegistrarProductoView.habilitarInterfazAlbumPorDefecto;
 
   bool get tieneCambiosPendientesAlbum =>
       _imagenesNuevas.isNotEmpty || _imagenesExistentesRetiradas.isNotEmpty;
@@ -886,7 +872,7 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
   }
 
   Future<void> seleccionarImagen() async {
-    if (_guardando || _seleccionandoImagenes || _escrituraInciertaActiva) {
+    if (_controlesEdicionBloqueados) {
       return;
     }
 
@@ -935,7 +921,7 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
   }
 
   Future<void> seleccionarImagenesAdicionales() async {
-    if (_guardando || _seleccionandoImagenes || _escrituraInciertaActiva) {
+    if (_controlesEdicionBloqueados) {
       return;
     }
 
@@ -1056,7 +1042,7 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
   }
 
   void retirarImagenNueva(String idLocal) {
-    if (_guardando || _seleccionandoImagenes || _escrituraInciertaActiva) {
+    if (_controlesEdicionBloqueados) {
       return;
     }
     final indice = _imagenesNuevas.indexWhere((e) => e.idLocal == idLocal);
@@ -1068,7 +1054,7 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
   }
 
   void retirarImagenExistente(String url) {
-    if (_guardando || _seleccionandoImagenes || _escrituraInciertaActiva) {
+    if (_controlesEdicionBloqueados) {
       return;
     }
     if (!_imagenesExistentes.contains(url)) return;
@@ -1203,22 +1189,14 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
     }
 
     // Copia estable de los datos del formulario antes del primer await.
-    final usarAlbumEditable = _interfazAlbumHabilitada;
-    final existentesSnapshot = usarAlbumEditable
-        ? List<String>.of(_imagenesExistentes)
-        : List<String>.of(
-            widget.producto?.imagenesAdicionales ?? const <String>[],
-          );
-    final nuevasSnapshot = usarAlbumEditable
-        ? List<_ImagenAlbumPendiente>.of(_imagenesNuevas)
-        : const <_ImagenAlbumPendiente>[];
+    final existentesSnapshot = List<String>.of(_imagenesExistentes);
+    final nuevasSnapshot = List<_ImagenAlbumPendiente>.of(_imagenesNuevas);
 
     // Validar límite de 5 imágenes adicionales sin truncar datos anteriores.
     final totalAdicionalesObjetivo =
         existentesSnapshot.length + nuevasSnapshot.length;
-    if (usarAlbumEditable &&
-        totalAdicionalesObjetivo >
-            RegistrarProductoView.maxImagenesAdicionales) {
+    if (totalAdicionalesObjetivo >
+        RegistrarProductoView.maxImagenesAdicionales) {
       _mostrarMensaje(
         'El álbum supera el máximo de ${RegistrarProductoView.maxImagenesAdicionales} fotografías adicionales. Retira fotografías antes de guardar.',
       );
@@ -1480,9 +1458,7 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
       child: Column(
         children: [
           InkWell(
-            onTap: (_guardando || _seleccionandoImagenes || _escrituraInciertaActiva)
-                ? null
-                : seleccionarImagen,
+            onTap: _controlesEdicionBloqueados ? null : seleccionarImagen,
             borderRadius: BorderRadius.circular(18),
             child: Container(
               width: 170,
@@ -1500,10 +1476,7 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
           ),
           const SizedBox(height: 10),
           TextButton.icon(
-            onPressed:
-                (_guardando || _seleccionandoImagenes || _escrituraInciertaActiva)
-                ? null
-                : seleccionarImagen,
+            onPressed: _controlesEdicionBloqueados ? null : seleccionarImagen,
             icon: const Icon(Icons.photo_camera_outlined, size: 18),
             label: Text(
               tieneVistaPrevia
@@ -1681,8 +1654,7 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
     required VoidCallback onVerPrevia,
     required VoidCallback onRetirar,
   }) {
-    final deshabilitado =
-        _guardando || _seleccionandoImagenes || _escrituraInciertaActiva;
+    final deshabilitado = _controlesEdicionBloqueados;
 
     return SizedBox(
       key: tileKey,
@@ -2270,10 +2242,8 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
                   ),
                   const SizedBox(height: 22),
                   _construirSelectorImagen(),
-                  if (_interfazAlbumHabilitada) ...[
-                    const SizedBox(height: 18),
-                    _construirSeccionAlbum(context),
-                  ],
+                  const SizedBox(height: 18),
+                  _construirSeccionAlbum(context),
                   const SizedBox(height: 22),
                   TextField(
                     controller: nombreCtrl,
@@ -2373,13 +2343,7 @@ class RegistrarProductoViewState extends State<RegistrarProductoView> {
                         child: const Text('Cancelar'),
                       ),
                       ElevatedButton(
-                        onPressed:
-                            (_guardando ||
-                                _seleccionandoImagenes ||
-                                _escrituraInciertaActiva ||
-                                _guardadoConfirmado)
-                            ? null
-                            : guardar,
+                        onPressed: _controlesEdicionBloqueados ? null : guardar,
                         style: ElevatedButton.styleFrom(
                           backgroundColor: _rojoMarca,
                           foregroundColor: Colors.white,

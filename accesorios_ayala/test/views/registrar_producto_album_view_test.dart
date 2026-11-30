@@ -88,7 +88,6 @@ class _ArnesAlbum {
 Future<({_ArnesAlbum arnes, RegistrarProductoViewState state})> _montarFormulario(
   WidgetTester tester, {
   Producto? producto,
-  bool? mostrarInterfazAlbumExperimental,
   Size tamanoPantalla = const Size(1200, 2400),
   VoidCallback? onGuardado,
   VoidCallback? onCancelar,
@@ -124,7 +123,6 @@ Future<({_ArnesAlbum arnes, RegistrarProductoViewState state})> _montarFormulari
             integrado: true,
             onGuardado: onGuardado ?? () {},
             onCancelar: onCancelar,
-            mostrarInterfazAlbumExperimental: mostrarInterfazAlbumExperimental,
             cargarCategorias: () async => <Categoria>[
               Categoria(id: 'cat-1', nombre: 'Pulseras', orden: 1),
             ],
@@ -479,7 +477,7 @@ void main() {
     );
 
     testWidgets(
-      'guardar conserva las fotografías adicionales originales del producto sin persistir cambios locales',
+      'editar otros campos del producto conserva intactas las fotografías adicionales existentes',
       (tester) async {
         final originales = const [
           'https://ejemplo.com/color-azul.jpg',
@@ -488,21 +486,16 @@ void main() {
         final ctx = await _montarFormulario(
           tester,
           producto: _productoBase(imagenesAdicionales: originales),
-          onPickMulti: () async => <XFile>[
-            _xFileDeBytes(_pngValido, name: 'color-verde.png'),
-          ],
         );
 
-        await tester.runAsync(
-          () => ctx.state.seleccionarImagenesAdicionales(),
-        );
-        ctx.state.retirarImagenExistente('https://ejemplo.com/color-azul.jpg');
+        ctx.state.nombreCtrl.text = 'Pulsera Renombrada';
         await tester.pump();
 
         await tester.tap(find.text('Actualizar producto'));
         await tester.pumpAndSettle();
 
         expect(ctx.arnes.guardados, hasLength(1));
+        expect(ctx.arnes.guardados.single.nombre, 'Pulsera Renombrada');
         expect(ctx.arnes.guardados.single.imagenesAdicionales, originales);
         expect(ctx.arnes.subidasPrincipal, isEmpty);
       },
@@ -683,6 +676,13 @@ void main() {
           tester,
           producto: _productoBase(),
           onPickMulti: () => completer.future,
+          onSubirBytesStorageConRuta: ({
+            required ruta,
+            required bytes,
+            required contentType,
+          }) async {},
+          onObtenerUrlStoragePorRuta: (ruta) async =>
+              'https://storage.test/$ruta',
         );
 
         final seleccionEnCurso = ctx.state.seleccionarImagenesAdicionales();
@@ -711,7 +711,7 @@ void main() {
         expect(ctx.state.puedeAgregarImagenesAlbum, isTrue);
         expect(ctx.state.imagenesNuevasAlbum, hasLength(1));
 
-        await ctx.state.guardar();
+        await tester.runAsync(() => ctx.state.guardar());
         await tester.pumpAndSettle();
         expect(ctx.arnes.guardados, hasLength(1));
       },
@@ -740,24 +740,40 @@ void main() {
     );
   });
 
-  group('RegistrarProductoView - Etapa 2C interfaz visual del álbum', () {
-    testWidgets('oculta la sección del álbum en el funcionamiento normal', (
-      tester,
-    ) async {
-      await _montarFormulario(tester, producto: _productoBase());
+  group('RegistrarProductoView - Etapa 2C/2D.4 interfaz visual del álbum', () {
+    testWidgets(
+      'muestra la sección del álbum por defecto al registrar un producto nuevo y al editar uno existente',
+      (tester) async {
+        // Producto nuevo (sin producto recibido).
+        await _montarFormulario(tester);
+        expect(
+          find.byKey(const ValueKey('seccion-album-imagenes')),
+          findsOneWidget,
+        );
+        expect(find.text('Álbum de imágenes'), findsOneWidget);
+        expect(find.text('0 / 5'), findsOneWidget);
 
-      expect(find.byKey(const ValueKey('seccion-album-imagenes')), findsNothing);
-      expect(find.text('Álbum de imágenes'), findsNothing);
-      expect(find.text('Agregar fotografías'), findsNothing);
-    });
+        // Producto existente (edición).
+        await _montarFormulario(
+          tester,
+          producto: _productoBase(
+            imagenesAdicionales: const ['https://ejemplo.com/1.jpg'],
+          ),
+        );
+        expect(
+          find.byKey(const ValueKey('seccion-album-imagenes')),
+          findsOneWidget,
+        );
+        expect(find.text('1 / 5'), findsOneWidget);
+      },
+    );
 
     testWidgets(
-      'muestra la sección del álbum, textos explicativos y contador 0 / 5 al habilitar la bandera',
+      'muestra la sección del álbum, textos explicativos y contador 0 / 5 para productos antiguos sin álbum',
       (tester) async {
         await _montarFormulario(
           tester,
           producto: _productoBase(),
-          mostrarInterfazAlbumExperimental: true,
         );
 
         expect(
@@ -793,7 +809,6 @@ void main() {
               'https://ejemplo.com/color-rojo.jpg',
             ],
           ),
-          mostrarInterfazAlbumExperimental: true,
           onPickMulti: () async => <XFile>[
             _xFileDeBytes(_pngValido, name: 'verde.png'),
             _xFileDeBytes(_webpValido, name: 'blanco.webp'),
@@ -854,7 +869,6 @@ void main() {
             'https://ejemplo.com/5.jpg',
           ],
         ),
-        mostrarInterfazAlbumExperimental: true,
       );
 
       expect(find.text('5 / 5'), findsOneWidget);
@@ -873,7 +887,6 @@ void main() {
           producto: _productoBase(
             imagenesAdicionales: const ['https://ejemplo.com/1.jpg'],
           ),
-          mostrarInterfazAlbumExperimental: true,
           onPickMulti: () => completer.future,
         );
 
@@ -915,7 +928,6 @@ void main() {
           producto: _productoBase(
             imagenesAdicionales: const ['https://ejemplo.com/1.jpg'],
           ),
-          mostrarInterfazAlbumExperimental: true,
           onPickMulti: () async => <XFile>[
             _xFileDeBytes(_pngValido, name: 'nueva.png'),
           ],
@@ -954,7 +966,6 @@ void main() {
           producto: _productoBase(
             imagenesAdicionales: const ['https://ejemplo.com/1.jpg'],
           ),
-          mostrarInterfazAlbumExperimental: true,
           onPickMulti: () async => <XFile>[
             _xFileDeBytes(_pngValido, name: 'nueva.png'),
           ],
@@ -1007,7 +1018,6 @@ void main() {
           producto: _productoBase(
             imagenesAdicionales: const ['https://ejemplo.com/1.jpg'],
           ),
-          mostrarInterfazAlbumExperimental: true,
           onCancelar: () => cancelado = true,
         );
 
@@ -1045,7 +1055,6 @@ void main() {
                 'https://ejemplo.com/3.jpg',
               ],
             ),
-            mostrarInterfazAlbumExperimental: true,
             tamanoPantalla: size,
           );
 
@@ -1841,7 +1850,6 @@ void main() {
 
           final ctx = await _montarFormulario(
             tester,
-            mostrarInterfazAlbumExperimental: true,
             usarSubirImagenPrincipalLegacy: false,
             onGuardado: () => llamadasOnGuardado++,
             onPickSingle: () async =>
@@ -1901,7 +1909,6 @@ void main() {
           final rutasSubidas = <String>[];
           final ctxNuevo = await _montarFormulario(
             tester,
-            mostrarInterfazAlbumExperimental: true,
             usarSubirImagenPrincipalLegacy: false,
             onPickSingle: () async =>
                 _xFileDeBytes(_jpegValido, name: 'unica.jpg'),
@@ -1934,7 +1941,6 @@ void main() {
             producto: _productoBase(
               imagenesAdicionales: const ['https://ejemplo.com/c1.jpg'],
             ),
-            mostrarInterfazAlbumExperimental: true,
             usarSubirImagenPrincipalLegacy: false,
             onSubirBytesStorageConRuta: ({
               required ruta,
@@ -1973,7 +1979,6 @@ void main() {
                 'https://ejemplo.com/ex2.jpg',
               ],
             ),
-            mostrarInterfazAlbumExperimental: true,
             usarSubirImagenPrincipalLegacy: false,
             onPickSingle: () async =>
                 _xFileDeBytes(_webpValido, name: 'principal-nueva.webp'),
@@ -2030,7 +2035,6 @@ void main() {
             producto: _productoBase(
               imagenesAdicionales: const ['https://ejemplo.com/ex1.jpg'],
             ),
-            mostrarInterfazAlbumExperimental: true,
             usarSubirImagenPrincipalLegacy: false,
             onPickSingle: () async =>
                 _xFileDeBytes(_pngValido, name: 'principal.png'),
@@ -2116,7 +2120,6 @@ void main() {
             producto: _productoBase(
               imagenesAdicionales: const ['https://ejemplo.com/ex1.jpg'],
             ),
-            mostrarInterfazAlbumExperimental: true,
             usarSubirImagenPrincipalLegacy: false,
             onGuardado: () => llamadasOnGuardado++,
             onPickMulti: () async => <XFile>[
@@ -2215,8 +2218,7 @@ void main() {
             final ctx = await _montarFormulario(
               tester,
               producto: _productoBase(),
-              mostrarInterfazAlbumExperimental: true,
-              usarSubirImagenPrincipalLegacy: false,
+                usarSubirImagenPrincipalLegacy: false,
               onGuardado: () => llamadasOnGuardado++,
               onPickMulti: () async => <XFile>[
                 _xFileDeBytes(_pngValido, name: 'nueva.png'),
@@ -2285,7 +2287,6 @@ void main() {
           final ctx = await _montarFormulario(
             tester,
             producto: _productoBase(),
-            mostrarInterfazAlbumExperimental: true,
             usarSubirImagenPrincipalLegacy: false,
             onPickMulti: () async => <XFile>[
               _xFileDeBytes(_pngValido, name: 'nueva.png'),
@@ -2351,7 +2352,6 @@ void main() {
           final ctx = await _montarFormulario(
             tester,
             producto: _productoBase(),
-            mostrarInterfazAlbumExperimental: true,
             usarSubirImagenPrincipalLegacy: false,
             onGuardado: () {
               llamadasOnGuardado++;
@@ -2388,6 +2388,23 @@ void main() {
           expect(rutasEliminadas, isEmpty);
           expect(ctx.state.escrituraInciertaActiva, isFalse);
           expect(ctx.state.guardadoConfirmado, isTrue);
+          expect(ctx.state.puedeAgregarImagenesAlbum, isFalse);
+          expect(
+            tester
+                .widget<OutlinedButton>(
+                  find.byKey(const ValueKey('btn-agregar-fotografias-album')),
+                )
+                .onPressed,
+            isNull,
+          );
+          expect(
+            tester
+                .widget<OutlinedButton>(
+                  find.widgetWithText(OutlinedButton, 'Cancelar'),
+                )
+                .onPressed,
+            isNotNull,
+          );
           expect(
             find.textContaining('no se pudo actualizar la pantalla'),
             findsOneWidget,
@@ -2414,7 +2431,6 @@ void main() {
           final ctx = await _montarFormulario(
             tester,
             producto: _productoBase(),
-            mostrarInterfazAlbumExperimental: true,
             usarSubirImagenPrincipalLegacy: false,
             onGuardado: () {
               llamadasOnGuardado++;
@@ -2480,7 +2496,6 @@ void main() {
           final ctx = await _montarFormulario(
             tester,
             producto: _productoBase(),
-            mostrarInterfazAlbumExperimental: true,
             usarSubirImagenPrincipalLegacy: false,
             onGuardado: () => llamadasOnGuardado++,
             onPickMulti: () async => <XFile>[
@@ -2530,7 +2545,6 @@ void main() {
           final ctx = await _montarFormulario(
             tester,
             producto: _productoBase(),
-            mostrarInterfazAlbumExperimental: true,
             usarSubirImagenPrincipalLegacy: false,
             onPickSingle: () async =>
                 _xFileDeBytes(_pngValido, name: 'principal.png'),
@@ -2571,7 +2585,6 @@ void main() {
           final ctx = await _montarFormulario(
             tester,
             producto: _productoBase(),
-            mostrarInterfazAlbumExperimental: true,
             usarSubirImagenPrincipalLegacy: false,
             onGuardado: () => llamadasOnGuardado++,
             onPickMulti: () async => <XFile>[
